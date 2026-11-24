@@ -14,7 +14,7 @@ motor::dm::param_t joint_param() {
     static_assert(SlaveId <= 0x0Fu, "DM slave_id must be 0x00-0x0F: bits 4-7 overlap ERR in feedback byte D[0]");
     return {.slave_id = SlaveId, .master_id = static_cast<uint8_t>(SlaveId + 0x10),
             .port = E_CAN_2, .mode = motor::dm::MIT,
-            .p_max = 3.141593f, .v_max = 45.0f, .t_max = 30.0f};
+            .p_max = 3.141593f, .v_max = 45.0f, .t_max = 40.0f};
 }
 }
 
@@ -38,7 +38,7 @@ motor::dm::param_t joint_param() {
     };
     Observer::Base_data_observer base(motors);
     Observer::Leg_observer legs(20.0f);
-    const controller::pid::pid_para_t len{5, 0, 0, 0, 0.8f}, speed{150, 10, 0, 20, 50};
+    const controller::pid::pid_para_t len{5, 0, 0, 0, 0.8f}, speed{200, 15, 0, 50, 100};
     const controller::pid::pid_para_t rad{20, 0, 0, 0, 2}, omega{8, 1, 0, 3, 10};
     Controller::LegController leg_ctrl[] = {{len, speed, rad, omega}, {len, speed, rad, omega}};
     Controller::ChassisLQR lqr_ctrl_{};

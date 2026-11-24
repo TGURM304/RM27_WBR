@@ -387,10 +387,10 @@ void chassis_coor::chassis_actuator()
             j4 += left_small;
         }
     }
-    motors_.right_forward->control(0, 0, 0, 0, j1 * J1_dir);
-    motors_.right_back->control(0, 0, 0, 0, j2 * J2_dir);
-    motors_.left_back->control(0, 0, 0, 0, j3 * J3_dir);
-    motors_.left_forward->control(0, 0, 0, 0, j4 * J4_dir);
+    motors_.right_forward->control(0, 0, 0, 0, std::clamp(j1 * J1_dir, -JOINT_TORQUE_LIMIT, JOINT_TORQUE_LIMIT));
+    motors_.right_back->control(0, 0, 0, 0, std::clamp(j2 * J2_dir, -JOINT_TORQUE_LIMIT, JOINT_TORQUE_LIMIT));
+    motors_.left_back->control(0, 0, 0, 0, std::clamp(j3 * J3_dir, -JOINT_TORQUE_LIMIT, JOINT_TORQUE_LIMIT));
+    motors_.left_forward->control(0, 0, 0, 0, std::clamp(j4 * J4_dir, -JOINT_TORQUE_LIMIT, JOINT_TORQUE_LIMIT));
     // 轮轴 N·m 转原始电流指令，轮端只在 NORMAL 输出。
     constexpr float rotor_kt = WHEEL_ORIGINAL_TORQUE_CONSTANT / WHEEL_ORIGINAL_REDUCTION;
     constexpr float torque_to_current = WHEEL_MAX_RAW_CURRENT / (WHEEL_MAX_CURRENT * rotor_kt * WHEEL_REDUCTION);
@@ -405,7 +405,6 @@ void chassis_coor::chassis_actuator()
     {
         const float temp = base_.get_data().body.body_x_acc;
         const auto kalman = kalman_vel_observer_.get_kalman_data();
-        bsp_uart_printf(E_UART_1,"%f,%f,%f,%f,%f\r\n",
-            fsm_.slip_.hip_gry, fsm_.slip_.ins_yaw_gry, chassis_.get_data().lqr_state.dot_x, kalman.kalman_vel, fsm_.slip_.confidence);
-    }
+        auto c = chassis_.get_data();
+        bsp_uart_printf(E_UART_1,"%f,%f,%f,%f\r\n",right_cmd_.target_len,right_cmd_.current_len,j1,j2);}
 }

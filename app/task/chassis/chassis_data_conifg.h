@@ -18,6 +18,7 @@
 #define J2_dir (-1)
 #define J3_dir (1)
 #define J4_dir (1)
+#define JOINT_TORQUE_LIMIT (40.0f) // 关节电机最终输出力矩绝对值上限，N·m
 
 #define LEFT_MOTOR_DIR (-1)
 #define RIGHT_MOTOR_DIR (1)

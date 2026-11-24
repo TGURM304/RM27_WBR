@@ -65,7 +65,7 @@ namespace Coordinator
     {
         ctrl_enum ctrl;//底盘的控制状态机
         slip slip_;
-
+        bool off_ground_flag;
     }chassis_fsm;
     class chassis_coor
     {
@@ -99,6 +99,10 @@ namespace Coordinator
     private:
         void body_omega_clc();
         void slip_norm();//角速度误差超限时积累置信度，参数见底盘配置
+    //用于上下台阶相关代码
+    private:
+        float leg_force_estimate(float leg_tor, float leg_force);
+        float leg_off_ground();
     //成员变量
     private:
         ChassisLQR *lqr_ctrl_;
