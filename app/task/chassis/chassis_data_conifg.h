@@ -27,6 +27,9 @@
 #define WHEEL_RADIUS 0.058f
 #define WHEEL_REDUCTION (268.0f/17.0f)
 #define WHEEL_ORIGINAL_REDUCTION (3591.0f / 187.0f)
+#define WHEEL_MASS (0.365f)
+#define SUPPORT_GRAVITY (9.80665f) // m/s²
+#define SUPPORT_ACCEL_AVERAGE_SAMPLES (10u)
 //驱动轮半轮距
 #define WHEEL_DIS (0.4386f/2.0f)
 
@@ -49,27 +52,32 @@
 
 //稳定后退的行程
 #define LEG_STATIC_OFFSET (0)
-#define LEG_LEN_MAX (0.32f)
-#define LEG_LEN_MIN (0.15f)
+#define LEG_LEN_MAX (0.35f)
+#define LEG_LEN_MIN (0.155f)
 
 //机器人的保护和状态机相关宏定义
 #define BODY_PITCH_SAFE (45.0f/180.0f*PI)
 #define BODY_LEG_DEG_SAFE (45.0f/180.0f*PI)
-#define STAND_LEG_LEN (0.14f)
+#define STAND_LEG_LEN LEG_LEN_MIN
 #define NORMAL_INIT_HEIGHT (0.18f)
 #define STAND_LEG_RAD (PI / 2.0f)
-#define STAND_LEN_MIN (0.125f)
-#define STAND_LEN_MAX (0.145f)
+#define STAND_LEN_MIN (STAND_LEG_LEN - 0.015f)
+#define STAND_LEN_MAX (STAND_LEG_LEN + 0.005f)
 #define STAND_LEG_RAD_TOL (15.0f/180.0f*PI)
+#define OFF_GROUND_FORCE_THRESHOLD (40.0f) // N，单侧严格低于时计数
+#define ON_GROUND_FORCE_THRESHOLD (60.0f) // N，双侧严格高于时计数
+#define GROUND_CONFIRM_TICKS (15u)
+#define OFF_GROUND_NORMAL_DELAY_MS (3000u) // 进入 NORMAL 后延迟启用离地检测
 
 #define LQR_ANGLE_GUARD_DELAY_MS (500u)
 #define LQR_KALMAN_VEL_DELAY_MS (3000u) // E_NORMAL 进入后，允许切换 KF 速度的等待时间
-#define NORMAL_HEIGHT_MAX (0.33f)
+#define NORMAL_HEIGHT_MAX LEG_LEN_MAX
 #define NORMAL_HEIGHT_COMP_ANGLE (30.0f/180.0f*PI)
 #define LEG_SUPPORT_FADE_START (30.0f/180.0f*PI)
 #define LEG_SUPPORT_FADE_END (50.0f/180.0f*PI)
 
 #define SLIP_YAW_ERROR_THRESHOLD (0.5f) // rad/s，严格大于时积累置信度
+#define SLIP_NORMAL_DELAY_MS (1000u) // 每次进入 NORMAL 后延迟启用打滑检测
 #define SLIP_NORM_RISE_STEP (0.1f) // 每拍上升量
 #define SLIP_NORM_HOLD_TICKS (20u) // 连续未超限的保持拍数，1拍=1ms
 #define SLIP_NORM_FALL_STEP (0.05f) // 保持结束后每拍下降量

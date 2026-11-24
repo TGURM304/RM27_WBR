@@ -13,6 +13,7 @@
 #include "chassis_vel_observer.h"
 #include "leg_data_observer.h"
 #include "rc/dr16.h"
+#include "filter/window_filter.h"
 using namespace Controller;
 using namespace Observer;
 
@@ -67,6 +68,12 @@ namespace Coordinator
         slip slip_;
         bool off_ground_flag;
     }chassis_fsm;
+    typedef struct
+    {
+        float acc_z; // 机体竖直运动加速度，向上为正，已去重力，m/s²
+        float leg_len, leg_len_dot, leg_len_dot2;
+        float leg_theta, leg_theta_dot, leg_theta_dot2; // 相对地面竖直，含 pitch
+    }support_clc_data;
     class chassis_coor
     {
     public:
@@ -87,9 +94,11 @@ namespace Coordinator
         void chassis_actuator();//输出电机力矩
         [[nodiscard]] const chassis_output& get_output() const { return output_; }
         [[nodiscard]] ctrl_enum get_state() const { return fsm_.ctrl; }
+        // 左右轮支持力，N，向上为正；几何死点无法反解时为 NaN。
+        [[nodiscard]] std::pair<float,float> get_wheel_support() const { return wheel_support_force_; }
     //不同状态机的控制函数
     private:
-        void getup();//收腿到0.14m并将腿调整到机体系竖直
+        void getup();//收腿到配置最短长度并将腿调整到机体系竖直
         void base_chassis_ctrl();//基础的底盘控制，腿长+移动
         void jump();//跳跃功能
         void step_up();//磕腿上台阶
@@ -102,7 +111,9 @@ namespace Coordinator
     //用于上下台阶相关代码
     private:
         float leg_force_estimate(float leg_tor, float leg_force);
-        float leg_off_ground();
+        void support_observer();
+        void off_ground_check();
+        std::pair<float,float> wheel_support(support_clc_data left, support_clc_data right);
     //成员变量
     private:
         ChassisLQR *lqr_ctrl_;
@@ -112,6 +123,8 @@ namespace Coordinator
         comp_ptr motors_;
         bool state_entry_ = true, restart_pending_ = false;
         bool remote_seen_ = false, last_enabled_ = false, start_request_ = false;
+        bool leg_only_ = false;
+        unsigned off_ground_ticks_[2]{}, on_ground_ticks_ = 0;
         uint32_t normal_start_ms_ = 0;
         unsigned slip_quiet_ticks_ = 0;
         bool kalman_slipping_ = false;
@@ -124,6 +137,11 @@ namespace Coordinator
         leg_ctrl_data left_cmd_{}, right_cmd_{};
         chassis_output output_{};
         chassis_fsm fsm_{};
+        support_clc_data support_data_[2]{};
+        filter::moving_average_filter<SUPPORT_ACCEL_AVERAGE_SAMPLES> support_len_acc_[2]{}, support_theta_acc_[2]{};
+        bool support_ready_ = false;
+        std::pair<float,float> left_applied_torque_{}, right_applied_torque_{}; // 上一帧限幅后的模型扭矩，小腿/大腿
+        std::pair<float,float> wheel_support_force_{};
         //受到严格保护的更新和存储函数
     private:
         //以下内容需要为订阅发布制度的结构体，想要读写数据都需要通过下面的结构体，保证数据不会被乱写乱用
