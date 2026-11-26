@@ -74,6 +74,16 @@ namespace Coordinator
         float leg_len, leg_len_dot, leg_len_dot2;
         float leg_theta, leg_theta_dot, leg_theta_dot2; // 相对地面竖直，含 pitch
     }support_clc_data;
+    struct wheel_force_side {
+        float wheel_omega{}, wheel_alpha{}, wheel_torque{};
+        float leg_com_acc{}, leg_force{}, traction_force{}, wheel_acc{}, external_force{};
+        bool valid = false;
+    };
+    struct wheel_force_data {
+        uint32_t timestamp = 0;
+        float body_acc = 0.0f;
+        wheel_force_side left{}, right{};
+    };
     class chassis_coor
     {
     public:
@@ -110,7 +120,9 @@ namespace Coordinator
         void slip_norm();//角速度误差超限时积累置信度，参数见底盘配置
     //用于上下台阶相关代码
     private:
-        float leg_force_estimate(float leg_tor, float leg_force);
+        // 在 support_observer 后每拍调用一次。返回左右额外阻力，向后为正，N；无效时 NaN。
+        // 固定构型、平地纯滚动，忽略 IMU/质心/髋点杆臂，a_h=a_b；不用于控制。
+        std::pair<float,float> leg_force_estimate();
         void support_observer();
         void off_ground_check();
         std::pair<float,float> wheel_support(support_clc_data left, support_clc_data right);
@@ -142,6 +154,15 @@ namespace Coordinator
         bool support_ready_ = false;
         std::pair<float,float> left_applied_torque_{}, right_applied_torque_{}; // 上一帧限幅后的模型扭矩，小腿/大腿
         std::pair<float,float> wheel_support_force_{};
+        struct wheel_force_history {
+            float last_omega = 0.0f;
+            bool sampled = false;
+            filter::moving_average_filter<WHEEL_FORCE_AVERAGE_SAMPLES> alpha_filter{}, torque_filter{};
+        } wheel_force_history_[2]{};
+        filter::moving_average_filter<WHEEL_FORCE_AVERAGE_SAMPLES> wheel_force_acc_filter_{};
+        wheel_force_data wheel_force_{};
+        uint32_t wheel_force_tick_ = 0;
+        bool wheel_force_tick_ready_ = false;
         //受到严格保护的更新和存储函数
     private:
         //以下内容需要为订阅发布制度的结构体，想要读写数据都需要通过下面的结构体，保证数据不会被乱写乱用

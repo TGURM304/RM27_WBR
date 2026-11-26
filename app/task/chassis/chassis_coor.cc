@@ -118,6 +118,7 @@ void chassis_coor::chassis_observer()
     chassis_.update_data(next);
     body_omega_clc();
     support_observer();
+    leg_force_estimate();
     slip_norm();
     if (fsm_.slip_.confidence >= SLIP_KF_CONFIDENCE_ENTER) kalman_slipping_ = true;
     else if (fsm_.slip_.confidence <= SLIP_KF_CONFIDENCE_EXIT) kalman_slipping_ = false;
@@ -135,6 +136,85 @@ void chassis_coor::chassis_observer()
         next.lqr_state.dot_x = kalman_vel_observer_.get_kalman_data().kalman_vel + relative_vel;
         chassis_.update_data(next);
     }
+}
+
+std::pair<float,float> chassis_coor::leg_force_estimate()
+{
+    const auto reset = [&] {
+        wheel_force_history_[0] = {};
+        wheel_force_history_[1] = {};
+        wheel_force_acc_filter_.clear();
+        wheel_force_ = {};
+        wheel_force_.left.external_force = wheel_force_.right.external_force = NAN;
+        wheel_force_tick_ready_ = false;
+    };
+    if (!support_ready_ || !ins::ready() || fsm_.ctrl == E_REST || fsm_.ctrl == E_ERROR) {
+        reset();
+        return {NAN, NAN};
+    }
+    const uint32_t now = bsp_time_get_ms();
+    if (wheel_force_tick_ready_ && now == wheel_force_tick_)
+        return {wheel_force_.left.external_force, wheel_force_.right.external_force};
+    if (wheel_force_tick_ready_ && static_cast<uint32_t>(now - wheel_force_tick_) != 1u) reset();
+    const auto& b = base_.get_data();
+    // 只考虑 pitch 的水平投影；水平轴没有重力分量，a_h=a_b。
+    const float acc_x = cosf(b.body.body_theta) * b.body.body_x_acc
+                      + sinf(b.body.body_theta) * b.body.body_z_acc;
+    if (!std::isfinite(acc_x)) {
+        reset();
+        return {NAN, NAN};
+    }
+    wheel_force_tick_ = now;
+    wheel_force_tick_ready_ = true;
+    wheel_force_.timestamp = now;
+    wheel_force_.body_acc = wheel_force_acc_filter_.update(acc_x);
+    const leg_data legs[2] = {left_leg_observer_->get_leg_data().first,
+                              right_leg_observer_->get_leg_data().second};
+    const motors wheels[2] = {b.motor_left, b.motor_right};
+    const joints small[2] = {b.j4, b.j1}, big[2] = {b.j3, b.j2};
+    wheel_force_side *sides[2] = {&wheel_force_.left, &wheel_force_.right};
+    const auto fresh = [now](uint32_t stamp) {
+        return stamp != 0 && static_cast<uint32_t>(now - stamp) <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS;
+    };
+    for (int i = 0; i < 2; ++i) {
+        auto& h = wheel_force_history_[i];
+        auto& out = *sides[i];
+        const auto& d = support_data_[i];
+        out = {};
+        out.external_force = NAN;
+        const float omega = wheels[i].angular_velocity + wheel_mount_rate(legs[i], big[i])
+                          + b.body.body_gyro_pitch;
+        if (!fresh(wheels[i].timestamp) || !fresh(small[i].timestamp) || !fresh(big[i].timestamp)
+            || !std::isfinite(omega) || !std::isfinite(wheels[i].torque)
+            || !std::isfinite(d.leg_theta) || !std::isfinite(d.leg_theta_dot)
+            || !std::isfinite(d.leg_theta_dot2)) {
+            h = {};
+            continue;
+        }
+        out.wheel_omega = omega;
+        out.wheel_torque = h.torque_filter.update(wheels[i].torque);
+        if (!h.sampled) {
+            h.last_omega = omega;
+            h.sampled = true;
+            continue;
+        }
+        constexpr float dt = 1.0f / 1000.0f;
+        out.wheel_alpha = h.alpha_filter.update((omega - h.last_omega) / dt);
+        h.last_omega = omega;
+        const float s = sinf(d.leg_theta), c = cosf(d.leg_theta);
+        const float a = WHEEL_FORCE_COG_ALONG * c + WHEEL_FORCE_COG_OFFSET * s;
+        const float offset = WHEEL_FORCE_COG_ALONG * s - WHEEL_FORCE_COG_OFFSET * c;
+        out.leg_com_acc = wheel_force_.body_acc - a * d.leg_theta_dot2
+                       + offset * d.leg_theta_dot * d.leg_theta_dot;
+        out.leg_force = WHEEL_FORCE_LEG_MASS * out.leg_com_acc
+                      + 0.5f * WHEEL_FORCE_BODY_MASS * wheel_force_.body_acc;
+        out.traction_force = (out.wheel_torque - WHEEL_FORCE_INERTIA * out.wheel_alpha) / WHEEL_RADIUS;
+        out.wheel_acc = WHEEL_RADIUS * out.wheel_alpha;
+        out.external_force = out.traction_force - out.leg_force - WHEEL_MASS * out.wheel_acc;
+        out.valid = std::isfinite(out.external_force);
+        if (!out.valid) out.external_force = NAN;
+    }
+    return {wheel_force_.left.external_force, wheel_force_.right.external_force};
 }
 
 void chassis_coor::support_observer()
@@ -514,10 +594,10 @@ void chassis_coor::chassis_actuator()
         restart_pending_ = false;
     }
 
-    if (lqr_ctrl_)
-    {
-        const float temp = base_.get_data().body.body_x_acc;
-        const auto kalman = kalman_vel_observer_.get_kalman_data();
-        auto c = chassis_.get_data();
-        bsp_uart_printf(E_UART_1,"%f,%f,%f,%f\r\n",right_cmd_.target_len,right_cmd_.current_len,wheel_support_force_.first,wheel_support_force_.second);}
+    if (lqr_ctrl_) {
+        bsp_uart_printf(E_UART_1, "%f,%f,%f,%f\r\n",
+                        right_cmd_.target_len, right_cmd_.current_len,
+                        wheel_force_.left.external_force, wheel_force_.right.external_force,
+                        wheel_force_.left.external_force, wheel_force_.right.external_force);
+    }
 }
