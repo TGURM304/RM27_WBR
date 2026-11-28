@@ -5,6 +5,8 @@
 #ifndef TROBOT_CHASSIS_DATA_CONIFG_H
 #define TROBOT_CHASSIS_DATA_CONIFG_H
 
+#include <array>
+
 //所有内容均使用国际单位制
 
 #define PI 3.14159f
@@ -28,14 +30,13 @@
 #define WHEEL_REDUCTION (268.0f/17.0f)
 #define WHEEL_ORIGINAL_REDUCTION (3591.0f / 187.0f)
 #define WHEEL_MASS (0.365f)
-// 轮端外力估计：0.32 m 固定构型，独立于现有 CAR_WEIGHT 控制参数。
+// 轮端外力估计参数，独立于现有 CAR_WEIGHT 控制参数。
 #define WHEEL_FORCE_BODY_MASS (21.0f)
 #define WHEEL_FORCE_LEG_MASS (1.07f)
-#define WHEEL_FORCE_COG_ALONG (0.125f)
-#define WHEEL_FORCE_COG_OFFSET (-0.084f)
 #define WHEEL_FORCE_INERTIA (0.000482219f)
 #define WHEEL_FORCE_AVERAGE_SAMPLES (10u)
 #define WHEEL_FORCE_FEEDBACK_TIMEOUT_MS (10u)
+#define STEP_RESISTANCE_THRESHOLD (150.0f) // N，向后的轮端阻力
 #define SUPPORT_GRAVITY (9.80665f) // m/s²
 #define SUPPORT_ACCEL_AVERAGE_SAMPLES (10u)
 //驱动轮半轮距
@@ -62,6 +63,11 @@
 #define LEG_STATIC_OFFSET (0)
 #define LEG_LEN_MAX (0.35f)
 #define LEG_LEN_MIN (0.155f)
+#define STEP_LEG_LEN (0.35f)
+#define STEP_RETRACT_LEG_LEN (0.15f)
+#define STEP_GETUP_LEN (0.20f)
+#define STEP_REAR_ANGLE (180.0f / 180.0f * PI) // 机体坐标系，rad
+#define STEP_REAR_ANGLE_TOL (30.0f / 180.0f * PI) // rad
 
 //机器人的保护和状态机相关宏定义
 #define BODY_PITCH_SAFE (45.0f/180.0f*PI)
@@ -103,6 +109,23 @@
 #define SLIP_KF_R_ACC (1.0f)
 
 namespace chassis_config {
+struct wheel_force_cog_sample {
+    float leg_len, along, offset;
+};
+
+// param.m 的 l_1D_vec、lb_y_1D_vec、delta_1D_vec，均为 m；偏置向前为正。
+inline constexpr std::array<wheel_force_cog_sample, 9> wheel_force_cog_table{{
+    {0.14f, 0.023f, -0.107f},
+    {0.16f, 0.037f, -0.106f},
+    {0.18f, 0.049f, -0.105f},
+    {0.20f, 0.061f, -0.103f},
+    {0.22f, 0.072f, -0.101f},
+    {0.24f, 0.083f, -0.099f},
+    {0.26f, 0.094f, -0.095f},
+    {0.29f, 0.109f, -0.090f},
+    {0.32f, 0.125f, -0.084f},
+}};
+
 // 传感器到机体，绕 Z 轴旋转 180°。
 inline constexpr float imu_sensor_to_body[9] = {
     -1.0f,  0.0f, 0.0f,

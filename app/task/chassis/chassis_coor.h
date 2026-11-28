@@ -111,7 +111,12 @@ namespace Coordinator
         void getup();//收腿到配置最短长度并将腿调整到机体系竖直
         void base_chassis_ctrl();//基础的底盘控制，腿长+移动
         void jump();//跳跃功能
-        void step_up();//磕腿上台阶
+        void step_up();
+        [[nodiscard]] bool step_collision_detected() const;
+        [[nodiscard]] bool step_recovering() const {
+            return fsm_.ctrl == E_STEP && step_phase_ != step_phase::approach;
+        }
+        [[nodiscard]] bool driving_mode() const { return fsm_.ctrl == E_NORMAL || fsm_.ctrl == E_STEP; }
         void rest();//全部电机输出0，并且重新置零所有电机和观测器的积分累计内容
         void restart();//重新置位和重新reset所有电机，然后进行enable
     //打滑检测和机体观测相关内容
@@ -120,8 +125,8 @@ namespace Coordinator
         void slip_norm();//角速度误差超限时积累置信度，参数见底盘配置
     //用于上下台阶相关代码
     private:
-        // 在 support_observer 后每拍调用一次。返回左右额外阻力，向后为正，N；无效时 NaN。
-        // 固定构型、平地纯滚动，忽略 IMU/质心/髋点杆臂，a_h=a_b；不用于控制。
+        // 仅在 step_up 中调用。返回左右额外阻力，向后为正，N；无效时 NaN。
+        // 质心参数按腿长更新，平动模型忽略腿长导数及杆臂，按平地纯滚动估计。
         std::pair<float,float> leg_force_estimate();
         void support_observer();
         void off_ground_check();
@@ -134,8 +139,11 @@ namespace Coordinator
         Base_data_observer *base_data_observer_;
         comp_ptr motors_;
         bool state_entry_ = true, restart_pending_ = false;
+        enum class step_phase { approach, swing_back, retract };
+        step_phase step_phase_ = step_phase::approach;
+        bool step_getup_ = false, step_request_ = false;
+        int8_t last_right_switch_ = 0;
         bool remote_seen_ = false, last_enabled_ = false, start_request_ = false;
-        bool leg_only_ = false;
         unsigned off_ground_ticks_[2]{}, on_ground_ticks_ = 0;
         uint32_t normal_start_ms_ = 0;
         unsigned slip_quiet_ticks_ = 0;
