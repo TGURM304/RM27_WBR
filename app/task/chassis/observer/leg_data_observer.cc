@@ -23,10 +23,6 @@ void Leg_observer::leg_tick(float left_small, float left_big,
         right_len_filter.clear();
         left_phi_filter.clear();
         right_phi_filter.clear();
-        leg_data_left.old_phi = leg_data_left.leg_phi;
-        leg_data_right.old_phi = leg_data_right.leg_phi;
-        leg_data_left.old_len = leg_data_left.leg_len;
-        leg_data_right.old_len = leg_data_right.leg_len;
     }
 
     leg_data_left.old_phi = leg_data_left.leg_phi;
@@ -71,12 +67,10 @@ void Leg_observer::leg_after_clc()
         float delta_len = i->leg_len - i->old_len;
         if (i == &leg_data_left)
         {
-            left_raw = delta_len/delta_time;
-            left_phi_raw = delta_phi/delta_time;
             i->leg_len_dot = left_len_filter.update(delta_len/delta_time);
             i->leg_phi_dot = left_phi_filter.update(delta_phi/delta_time);
         }
-        else if (i == &leg_data_right)
+        else
         {
             i->leg_len_dot = right_len_filter.update(delta_len/delta_time);
             i->leg_phi_dot = right_phi_filter.update(delta_phi/delta_time);

@@ -5,7 +5,6 @@
 #include "chassis_task.h"
 #include "chassis_data_conifg.h"
 #include "chassis_coor.h"
-#include "bsp/uart.h"
 #include "utils/os.h"
 
 namespace {
@@ -38,8 +37,8 @@ motor::dm::param_t joint_param() {
     };
     Observer::Base_data_observer base(motors);
     Observer::Leg_observer legs(20.0f);
-    const controller::pid::pid_para_t len{5, 0, 0, 0, 0.8f}, speed{200, 15, 0, 50, 100};
-    const controller::pid::pid_para_t rad{20, 0, 0, 0, 5}, omega{8, 1, 0, 3, 10};
+    const controller::pid::pid_para_t len{20, 0, 0, 0, 0.65f}, speed{200, 15, 0, 70, 130};
+    const controller::pid::pid_para_t rad{20, 0, 0, 0, 5}, omega{10, 1, 0, 8, 18};
     Controller::LegController leg_ctrl[] = {{len, speed, rad, omega}, {len, speed, rad, omega}};
     Controller::ChassisLQR lqr_ctrl_{};
     Coordinator::chassis_coor coor(&lqr_ctrl_, &leg_ctrl[0], &leg_ctrl[1], &base, &legs, &legs, motors);

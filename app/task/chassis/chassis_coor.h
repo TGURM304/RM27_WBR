@@ -30,7 +30,7 @@ namespace Coordinator
     {
         chassis_state lqr_state;
         leg_state left_leg_state, right_leg_state;
-        float kalman_acc, kalman_vel;
+        float step_height_diff;
     }processed_data;
     struct chassis_output
     {
@@ -44,7 +44,8 @@ namespace Coordinator
         E_NORMAL,
         E_STEP,
         E_JUMP,
-        E_ERROR
+        E_ERROR,
+        E_JUMP_READY
     }ctrl_enum;//用于枚举机器人当前状态
     typedef struct
     {
@@ -74,16 +75,6 @@ namespace Coordinator
         float leg_len, leg_len_dot, leg_len_dot2;
         float leg_theta, leg_theta_dot, leg_theta_dot2; // 相对地面竖直，含 pitch
     }support_clc_data;
-    struct wheel_force_side {
-        float wheel_omega{}, wheel_alpha{}, wheel_torque{};
-        float leg_com_acc{}, leg_force{}, traction_force{}, wheel_acc{}, external_force{};
-        bool valid = false;
-    };
-    struct wheel_force_data {
-        uint32_t timestamp = 0;
-        float body_acc = 0.0f;
-        wheel_force_side left{}, right{};
-    };
     class chassis_coor
     {
     public:
@@ -104,13 +95,16 @@ namespace Coordinator
         void chassis_actuator();//输出电机力矩
         [[nodiscard]] const chassis_output& get_output() const { return output_; }
         [[nodiscard]] ctrl_enum get_state() const { return fsm_.ctrl; }
+        // 左侧地面高度减右侧，m。双轮着地时有效。
+        [[nodiscard]] float get_step_height_diff() const { return chassis_.get_data().step_height_diff; }
         // 左右轮支持力，N，向上为正；几何死点无法反解时为 NaN。
         [[nodiscard]] std::pair<float,float> get_wheel_support() const { return wheel_support_force_; }
     //不同状态机的控制函数
     private:
         void getup();//收腿到配置最短长度并将腿调整到机体系竖直
         void base_chassis_ctrl();//基础的底盘控制，腿长+移动
-        void jump();//跳跃功能
+        void jump_ready();
+        void jump_task();
         void step_up();
         [[nodiscard]] bool step_collision_detected() const;
         [[nodiscard]] bool step_recovering() const {
@@ -121,16 +115,18 @@ namespace Coordinator
         void restart();//重新置位和重新reset所有电机，然后进行enable
     //打滑检测和机体观测相关内容
     private:
-        void body_omega_clc();
+        void body_omega_clc(const processed_data& data);
         void slip_norm();//角速度误差超限时积累置信度，参数见底盘配置
     //用于上下台阶相关代码
     private:
-        // 仅在 step_up 中调用。返回左右额外阻力，向后为正，N；无效时 NaN。
+        // 台阶接近阶段更新左右额外阻力，向后为正，N；无效时 NaN。
         // 质心参数按腿长更新，平动模型忽略腿长导数及杆臂，按平地纯滚动估计。
-        std::pair<float,float> leg_force_estimate();
-        void support_observer();
+        void leg_force_estimate();
+        void support_observer(const processed_data& data);
         void off_ground_check();
-        std::pair<float,float> wheel_support(support_clc_data left, support_clc_data right);
+        std::pair<float,float> wheel_support(const support_clc_data& left, const support_clc_data& right);
+    private:
+        float roll_feed(float left_y, float right_y);
     //成员变量
     private:
         ChassisLQR *lqr_ctrl_;
@@ -141,9 +137,9 @@ namespace Coordinator
         bool state_entry_ = true, restart_pending_ = false;
         enum class step_phase { approach, swing_back, retract };
         step_phase step_phase_ = step_phase::approach;
-        bool step_getup_ = false, step_request_ = false;
-        int8_t last_right_switch_ = 0;
+        ctrl_enum remote_mode_ = E_REST;
         bool remote_seen_ = false, last_enabled_ = false, start_request_ = false;
+        bool step_request_ = false, step_getup_ = false;
         unsigned off_ground_ticks_[2]{}, on_ground_ticks_ = 0;
         uint32_t normal_start_ms_ = 0;
         unsigned slip_quiet_ticks_ = 0;
@@ -168,7 +164,7 @@ namespace Coordinator
             filter::moving_average_filter<WHEEL_FORCE_AVERAGE_SAMPLES> alpha_filter{}, torque_filter{};
         } wheel_force_history_[2]{};
         filter::moving_average_filter<WHEEL_FORCE_AVERAGE_SAMPLES> wheel_force_acc_filter_{};
-        wheel_force_data wheel_force_{};
+        float wheel_external_force_[2]{};
         uint32_t wheel_force_tick_ = 0;
         bool wheel_force_tick_ready_ = false;
         //受到严格保护的更新和存储函数
@@ -194,7 +190,6 @@ namespace Coordinator
         base_data base_;
         chassis_data chassis_;
         ChassisVelObserver kalman_vel_observer_{};
-        rc::dr16::data_t remote_{};
     };
 }
 

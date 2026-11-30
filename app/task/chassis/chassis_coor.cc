@@ -5,7 +5,6 @@
 #include "chassis_coor.h"
 #include "chassis_data_conifg.h"
 #include "bsp/time.h"
-#include "math/matrix.h"
 #include <algorithm>
 #include <cmath>
 
@@ -29,28 +28,26 @@ float wheel_mount_rate(const Observer::leg_data& leg, const Observer::joints& bi
 }
 
 float wheel_relative_velocity(const Observer::leg_data& leg, const Observer::body_posture& posture,
-                              const math::matrix<3, 3>& body_to_level)
+                              const float (&level_x)[3])
 {
     const float cos_phi = std::cos(leg.leg_phi), sin_phi = std::sin(leg.leg_phi);
     const float x = leg.leg_len * cos_phi, z = -leg.leg_len * sin_phi;
     const float tangent_speed = leg.leg_len * leg.leg_phi_dot;
 
     // 机体 X 向前、Z 向上。左右安装点的横向偏置在轮轴中心平均时相消。
-    const math::matrix<3, 1> relative_velocity{
-        leg.leg_len_dot * cos_phi - tangent_speed * sin_phi + posture.body_gyro_pitch * z,
-        posture.body_gyro_yaw * x - posture.body_gyro_roll * z,
-        -leg.leg_len_dot * sin_phi - tangent_speed * cos_phi - posture.body_gyro_pitch * x
-    };
-    return (body_to_level * relative_velocity)[0];
+    const float vx = leg.leg_len_dot * cos_phi - tangent_speed * sin_phi + posture.body_gyro_pitch * z;
+    const float vy = posture.body_gyro_yaw * x - posture.body_gyro_roll * z;
+    const float vz = -leg.leg_len_dot * sin_phi - tangent_speed * cos_phi - posture.body_gyro_pitch * x;
+    return level_x[0] * vx + level_x[1] * vy + level_x[2] * vz;
 }
 
-float body_velocity_clc(const chassis_basedata& chassis, const leg_data& left_leg, const leg_data& right_leg)
+std::pair<float,float> body_velocity_clc(const chassis_basedata& chassis, const leg_data& left_leg, const leg_data& right_leg)
 {
     const auto& posture = chassis.body;
-    // 水平坐标系随航向转动，X 轴沿机头的水平投影。
-
-    const auto body_to_level = math::matrix<3, 3>::rot_euler(
-        posture.body_roll, posture.body_theta, 0.0f);
+    // Ry(pitch) * Rx(roll) 的第一行，投影到机头的水平前向。
+    const float sin_pitch = sinf(posture.body_theta);
+    const float level_x[3] = {cosf(posture.body_theta), sin_pitch * sinf(posture.body_roll),
+                             sin_pitch * cosf(posture.body_roll)};
 
     const float left_mount_rate = wheel_mount_rate(left_leg, chassis.j3);
     const float right_mount_rate = wheel_mount_rate(right_leg, chassis.j2);
@@ -58,11 +55,10 @@ float body_velocity_clc(const chassis_basedata& chassis, const leg_data& left_le
     const float vel_wheel_left = WHEEL_RADIUS * (chassis.motor_left.angular_velocity + left_mount_rate + body_axle_rate);
     const float vel_wheel_right = WHEEL_RADIUS * (chassis.motor_right.angular_velocity + right_mount_rate + body_axle_rate);
     const float vel_wheel = 0.5f * (vel_wheel_left + vel_wheel_right);
-    const float relative_left = wheel_relative_velocity(left_leg, posture, body_to_level);
-    const float relative_right = wheel_relative_velocity(right_leg, posture, body_to_level);
+    const float relative_left = wheel_relative_velocity(left_leg, posture, level_x);
+    const float relative_right = wheel_relative_velocity(right_leg, posture, level_x);
     const float relative_vel = 0.5f * (relative_left + relative_right);
-    const float body_vel = vel_wheel - relative_vel;
-    return body_vel;
+    return {vel_wheel - relative_vel, relative_vel};
 }
 
 float wrap_angle(float angle) {
@@ -87,8 +83,9 @@ void chassis_coor::chassis_observer()
     left_leg_observer_->leg_tick(b.j4.pos_, b.j3.pos_, b.j1.pos_, b.j2.pos_);
     if (right_leg_observer_ != left_leg_observer_)
         right_leg_observer_->leg_tick(b.j4.pos_, b.j3.pos_, b.j1.pos_, b.j2.pos_);
-    const auto left = left_leg_observer_->get_leg_data().first;
-    const auto right = right_leg_observer_->get_leg_data().second;
+    const auto [left, paired_right] = left_leg_observer_->get_leg_data();
+    const auto right = right_leg_observer_ == left_leg_observer_ ? paired_right
+                                                                : right_leg_observer_->get_leg_data().second;
     processed_data next{};
 
     //腿控制和LQR控制所需要用到的状态均存在chassis_变量中
@@ -106,8 +103,13 @@ void chassis_coor::chassis_observer()
     //更新腿状态
     next.left_leg_state = {left.leg_phi, left.leg_phi_dot, left.leg_len, left.leg_len_dot};
     next.right_leg_state = {right.leg_phi, right.leg_phi_dot, right.leg_len, right.leg_len_dot};
-    if (fsm_.ctrl == E_STAND || driving_mode()) {
-        next.lqr_state.dot_x = body_velocity_clc(b, left, right);
+    next.step_height_diff = roll_feed(left.leg_pos_y, right.leg_pos_y);
+    const bool motion_active = fsm_.ctrl == E_STAND || driving_mode();
+    float relative_vel = 0.0f;
+    if (motion_active) {
+        const auto [body_vel, relative] = body_velocity_clc(b, left, right);
+        next.lqr_state.dot_x = body_vel;
+        relative_vel = relative;
         const float encoder_velocity = 0.5f * (b.motor_left.linear_velocity + b.motor_right.linear_velocity);
         // 与速度使用同一补偿：S_body = S_encoder − ∫(v_encoder − v_body)dt。
         if (leg_motion_ready_)
@@ -115,9 +117,8 @@ void chassis_coor::chassis_observer()
         leg_motion_ready_ = true;
     }
     next.lqr_state.x -= leg_motion_distance_;
-    chassis_.update_data(next);
-    body_omega_clc();
-    support_observer();
+    body_omega_clc(next);
+    support_observer(next);
     slip_norm();
     if (fsm_.slip_.confidence >= SLIP_KF_CONFIDENCE_ENTER) kalman_slipping_ = true;
     else if (fsm_.slip_.confidence <= SLIP_KF_CONFIDENCE_EXIT) kalman_slipping_ = false;
@@ -127,34 +128,36 @@ void chassis_coor::chassis_observer()
     const float r_aa = kalman_slipping_ ? SLIP_KF_R_ACC : CHASSIS_KF_R_ACC;
     kalman_vel_observer_.kalman_clc(b.body.body_x_acc,
         fsm_.slip_.left_hip_vel, fsm_.slip_.right_hip_vel, q_vv, q_aa, r_vv, r_aa);
-    if (kalman_slipping_ && (fsm_.ctrl == E_STAND || driving_mode())) {
-        const auto body_to_level = math::matrix<3, 3>::rot_euler(b.body.body_roll, b.body.body_theta, 0.0f);
-        const float relative_vel = 0.5f * (wheel_relative_velocity(left, b.body, body_to_level)
-                                       + wheel_relative_velocity(right, b.body, body_to_level));
+    if (kalman_slipping_ && motion_active) {
         // KF 估计髋部速度，加回轮轴相对髋部的运动，得到轮轴对地速度。
         next.lqr_state.dot_x = kalman_vel_observer_.get_kalman_data().kalman_vel + relative_vel;
-        chassis_.update_data(next);
     }
+    chassis_.update_data(next);
 }
 
-std::pair<float,float> chassis_coor::leg_force_estimate()
+float chassis_coor::roll_feed(float left_y, float right_y)
+{
+    const float roll = base_.get_data().body.body_roll;
+    // leg_pos_y = leg_len * cos(theta)，沿机体竖直向下为正。
+    return (right_y - left_y) * cosf(roll) + (2.0f * WHEEL_DIS) * sinf(roll);
+}
+
+void chassis_coor::leg_force_estimate()
 {
     const auto reset = [&] {
         wheel_force_history_[0] = {};
         wheel_force_history_[1] = {};
         wheel_force_acc_filter_.clear();
-        wheel_force_ = {};
-        wheel_force_.left.external_force = wheel_force_.right.external_force = NAN;
+        wheel_external_force_[0] = wheel_external_force_[1] = NAN;
         wheel_force_tick_ready_ = false;
     };
     if (!support_ready_ || !ins::ready()) {
         reset();
-        return {NAN, NAN};
+        return;
     }
     if (state_entry_) reset();
     const uint32_t now = bsp_time_get_ms();
-    if (wheel_force_tick_ready_ && now == wheel_force_tick_)
-        return {wheel_force_.left.external_force, wheel_force_.right.external_force};
+    if (wheel_force_tick_ready_ && now == wheel_force_tick_) return;
     if (wheel_force_tick_ready_ && static_cast<uint32_t>(now - wheel_force_tick_) != 1u) reset();
     const auto& b = base_.get_data();
     // 只考虑 pitch 的水平投影；水平轴没有重力分量，a_h=a_b。
@@ -162,17 +165,15 @@ std::pair<float,float> chassis_coor::leg_force_estimate()
                       + sinf(b.body.body_theta) * b.body.body_z_acc;
     if (!std::isfinite(acc_x)) {
         reset();
-        return {NAN, NAN};
+        return;
     }
     wheel_force_tick_ = now;
     wheel_force_tick_ready_ = true;
-    wheel_force_.timestamp = now;
-    wheel_force_.body_acc = wheel_force_acc_filter_.update(acc_x);
+    const float body_acc = wheel_force_acc_filter_.update(acc_x);
     const leg_data legs[2] = {left_leg_observer_->get_leg_data().first,
                               right_leg_observer_->get_leg_data().second};
-    const motors wheels[2] = {b.motor_left, b.motor_right};
-    const joints small[2] = {b.j4, b.j1}, big[2] = {b.j3, b.j2};
-    wheel_force_side *sides[2] = {&wheel_force_.left, &wheel_force_.right};
+    const motors *wheels[2] = {&b.motor_left, &b.motor_right};
+    const joints *small[2] = {&b.j4, &b.j1}, *big[2] = {&b.j3, &b.j2};
     const auto fresh = [now](uint32_t stamp) {
         return stamp != 0 && static_cast<uint32_t>(now - stamp) <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS;
     };
@@ -188,51 +189,47 @@ std::pair<float,float> chassis_coor::leg_force_estimate()
     };
     for (int i = 0; i < 2; ++i) {
         auto& h = wheel_force_history_[i];
-        auto& out = *sides[i];
         const auto& d = support_data_[i];
-        out = {};
-        out.external_force = NAN;
-        const float omega = wheels[i].angular_velocity + wheel_mount_rate(legs[i], big[i])
+        const auto& wheel = *wheels[i];
+        auto& external_force = wheel_external_force_[i];
+        external_force = NAN;
+        const float omega = wheel.angular_velocity + wheel_mount_rate(legs[i], *big[i])
                           + b.body.body_gyro_pitch;
-        if (!fresh(wheels[i].timestamp) || !fresh(small[i].timestamp) || !fresh(big[i].timestamp)
-            || !std::isfinite(omega) || !std::isfinite(wheels[i].torque)
+        if (!fresh(wheel.timestamp) || !fresh(small[i]->timestamp) || !fresh(big[i]->timestamp)
+            || !std::isfinite(omega) || !std::isfinite(wheel.torque)
             || !std::isfinite(d.leg_len) || d.leg_len <= 0.0f
             || !std::isfinite(d.leg_theta) || !std::isfinite(d.leg_theta_dot)
             || !std::isfinite(d.leg_theta_dot2)) {
             h = {};
             continue;
         }
-        out.wheel_omega = omega;
-        out.wheel_torque = h.torque_filter.update(wheels[i].torque);
+        const float wheel_torque = h.torque_filter.update(wheel.torque);
         if (!h.sampled) {
             h.last_omega = omega;
             h.sampled = true;
             continue;
         }
         constexpr float dt = 1.0f / 1000.0f;
-        out.wheel_alpha = h.alpha_filter.update((omega - h.last_omega) / dt);
+        const float wheel_alpha = h.alpha_filter.update((omega - h.last_omega) / dt);
         h.last_omega = omega;
         const float s = sinf(d.leg_theta), c = cosf(d.leg_theta);
         const auto [along, offset] = leg_cog(d.leg_len);
         const float a = along * c + offset * s;
         const float centripetal = along * s - offset * c;
-        out.leg_com_acc = wheel_force_.body_acc - a * d.leg_theta_dot2
-                       + centripetal * d.leg_theta_dot * d.leg_theta_dot;
-        out.leg_force = WHEEL_FORCE_LEG_MASS * out.leg_com_acc
-                      + 0.5f * WHEEL_FORCE_BODY_MASS * wheel_force_.body_acc;
-        out.traction_force = (out.wheel_torque - WHEEL_FORCE_INERTIA * out.wheel_alpha) / WHEEL_RADIUS;
-        out.wheel_acc = WHEEL_RADIUS * out.wheel_alpha;
-        out.external_force = out.traction_force - out.leg_force - WHEEL_MASS * out.wheel_acc;
-        out.valid = std::isfinite(out.external_force);
-        if (!out.valid) out.external_force = NAN;
+        const float leg_com_acc = body_acc - a * d.leg_theta_dot2
+                                + centripetal * d.leg_theta_dot * d.leg_theta_dot;
+        const float leg_force = WHEEL_FORCE_LEG_MASS * leg_com_acc
+                              + 0.5f * WHEEL_FORCE_BODY_MASS * body_acc;
+        const float traction_force = (wheel_torque - WHEEL_FORCE_INERTIA * wheel_alpha) / WHEEL_RADIUS;
+        const float wheel_acc = WHEEL_RADIUS * wheel_alpha;
+        const float force = traction_force - leg_force - WHEEL_MASS * wheel_acc;
+        if (std::isfinite(force)) external_force = force;
     }
-    return {wheel_force_.left.external_force, wheel_force_.right.external_force};
 }
 
-void chassis_coor::support_observer()
+void chassis_coor::support_observer(const processed_data& c)
 {
     const auto& b = base_.get_data().body;
-    const auto& c = chassis_.get_data();
     const leg_state legs[2] = {c.left_leg_state, c.right_leg_state};
     const float acc_z = -sinf(b.body_theta) * b.body_x_acc
                       + cosf(b.body_theta) * b.body_z_acc - SUPPORT_GRAVITY;
@@ -252,16 +249,13 @@ void chassis_coor::support_observer()
     wheel_support_force_ = wheel_support(support_data_[0], support_data_[1]);
 }
 
-std::pair<float,float> chassis_coor::wheel_support(support_clc_data left, support_clc_data right)
+std::pair<float,float> chassis_coor::wheel_support(const support_clc_data& left, const support_clc_data& right)
 {
     const auto& b = base_.get_data();
     const auto calculate = [](const support_clc_data& d, std::pair<float,float> torque,
                               float small, float big) {
-        const float j_phi = vmc_pol_clc(small, big, 1.0f, 0.0f).first;
-        const float j_len = vmc_pol_clc(small, big, 0.0f, 1.0f).first;
-        if (fabsf(j_len) < 1e-6f || d.leg_len <= 0.0f) return NAN;
-        const float moment = torque.first + torque.second;
-        const float force = (torque.first - j_phi * moment) / j_len;
+        if (d.leg_len <= 0.0f) return NAN;
+        const auto [moment, force] = vmc_pol_inverse(small, big, torque.first, torque.second);
         const float s = sinf(d.leg_theta), c = cosf(d.leg_theta);
         // 总关节扭矩已包含直角前馈，不再单独叠加 Y 推力。
         const float p = force * c - moment * s / d.leg_len;
@@ -275,10 +269,9 @@ std::pair<float,float> chassis_coor::wheel_support(support_clc_data left, suppor
             calculate(right, right_applied_torque_, b.j1.pos_, b.j2.pos_)};
 }
 
-void chassis_coor::body_omega_clc()
+void chassis_coor::body_omega_clc(const processed_data& c)
 {
     const auto& b = base_.get_data();
-    const auto& c = chassis_.get_data();
     const auto& state = c.lqr_state;
     auto& slip = fsm_.slip_;
 
@@ -327,18 +320,25 @@ void chassis_coor::slip_norm()
 
 void chassis_coor::chassis_command()
 {
-    remote_ = rc::dr16::state();
-    target_vel_ = 2.0f * std::clamp((float)remote_.rc_l[1] / 800.0f, -1.0f, 1.0f);
-    target_omega_ = -5.0f * std::clamp((float)remote_.reserved / 660.0f, -1.0f, 1.0f);
-    target_leg_vel_ = 0.3f * std::clamp((float)remote_.rc_r[1] / 800.0f, -1.0f, 1.0f);
-    const bool start_enabled = remote_.s_l == 1 && remote_.s_r == -1;
-    start_request_ = remote_seen_ && remote_.timestamp != 0 && start_enabled && !last_enabled_;
-    step_request_ = remote_seen_ && remote_.timestamp != 0 && last_right_switch_ == -1 && remote_.s_r == 0;
-    if (remote_.timestamp != 0) {
-        remote_seen_ = true;
-        last_enabled_ = start_enabled;
-        last_right_switch_ = remote_.s_r;
-    }
+    const auto remote = rc::dr16::state();
+    remote_mode_ = E_REST;
+    start_request_ = false;
+    step_request_ = false;
+    if (remote.timestamp == 0) return;
+
+    target_vel_ = 2.0f * std::clamp((float)remote.rc_l[1] / 800.0f, -1.0f, 1.0f);
+    target_omega_ = -5.0f * std::clamp((float)remote.reserved / 660.0f, -1.0f, 1.0f);
+    target_leg_vel_ = 0.3f * std::clamp((float)remote.rc_r[1] / 800.0f, -1.0f, 1.0f);
+    if (remote.s_l == 0 && remote.s_r == -1) remote_mode_ = E_STAND;
+    else if (remote.s_l == 0 && remote.s_r == 0) remote_mode_ = E_STEP;
+    else if (remote.s_l == 1 && remote.s_r == -1) remote_mode_ = E_JUMP_READY;
+    else if (remote.s_l == 1 && remote.s_r == 0) remote_mode_ = E_JUMP;
+
+    const bool start_enabled = remote_mode_ == E_STAND;
+    start_request_ = remote_seen_ && start_enabled && !last_enabled_;
+    step_request_ = remote_mode_ == E_STEP && last_enabled_;
+    remote_seen_ = true;
+    last_enabled_ = start_enabled;
 }
 
 void chassis_coor::off_ground_check()
@@ -383,10 +383,19 @@ void chassis_coor::chassis_condition()
         ? std::isfinite(left_angle) && std::isfinite(right_angle)
         : fabsf(left_angle) <= BODY_LEG_DEG_SAFE && fabsf(right_angle) <= BODY_LEG_DEG_SAFE;
     const bool posture_safe = leg_angles_safe && fabsf(b.body.body_theta) <= BODY_PITCH_SAFE;
+    const bool jump_selected = remote_mode_ == E_JUMP_READY || remote_mode_ == E_JUMP;
     auto next = fsm_.ctrl;
     switch (fsm_.ctrl) {
         case E_REST:
-            if (start_request_ && motors_safe) next = E_STAND;
+        case E_JUMP_READY:
+        case E_JUMP:
+            if (!motors_safe) {
+                if (fsm_.ctrl != E_REST) next = E_ERROR;
+            } else if (start_request_) {
+                next = E_STAND;
+            } else {
+                next = jump_selected ? remote_mode_ : E_REST;
+            }
             break;
         case E_STAND:
         case E_NORMAL:
@@ -396,8 +405,10 @@ void chassis_coor::chassis_condition()
                 static_cast<uint32_t>(bsp_time_get_ms() - normal_start_ms_) >= LQR_ANGLE_GUARD_DELAY_MS &&
                 !posture_safe)) {
                 next = E_ERROR;
-            } else if (remote_.s_l != 1 || remote_.s_r == 1 ||
-                       (fsm_.ctrl == E_STAND && !step_getup_ && remote_.s_r != -1)) {
+            } else if (jump_selected) {
+                next = remote_mode_;
+            } else if (remote_mode_ != E_STAND &&
+                       (remote_mode_ != E_STEP || (fsm_.ctrl == E_STAND && !step_getup_))) {
                 next = E_REST;
             } else if (fsm_.ctrl == E_STAND) {
                 const bool ready =
@@ -411,12 +422,9 @@ void chassis_coor::chassis_condition()
                        c.left_leg_state.current_len < STEP_GETUP_LEN &&
                        c.right_leg_state.current_len < STEP_GETUP_LEN) {
                 next = E_STAND;
-            } else if (fsm_.ctrl == E_STEP && remote_.s_r == -1) {
+            } else if (fsm_.ctrl == E_STEP && remote_mode_ == E_STAND) {
                 next = step_recovering() ? E_REST : E_NORMAL;
             }
-            break;
-        case E_JUMP:
-            if (remote_.s_l != 1) next = E_REST;
             break;
         case E_ERROR:
             break;
@@ -438,12 +446,14 @@ void chassis_coor::chassis_scheduler()
     const auto& b = base_.get_data();
     const auto& c = chassis_.get_data();
     lqr_state_ = c.lqr_state;
+    const float prev_left_len = left_cmd_.target_len;
+    const float prev_right_len = right_cmd_.target_len;
     left_cmd_ = {};
     right_cmd_ = {};
-    output_ = {};
-    if (!driving_mode()) target_vel_ = target_omega_ = 0.0f;
-    if (fsm_.ctrl != E_NORMAL) target_leg_vel_ = 0.0f;
-
+    if (fsm_.ctrl == E_NORMAL && fsm_.off_ground_flag) {
+        left_cmd_.target_len = prev_left_len;
+        right_cmd_.target_len = prev_right_len;
+    }
     left_cmd_.current_len = c.left_leg_state.current_len;
     left_cmd_.current_speed = c.left_leg_state.current_speed;
     left_cmd_.current_rad = c.left_leg_state.current_rad;
@@ -461,7 +471,8 @@ void chassis_coor::chassis_scheduler()
         case E_STAND: getup(); break;
         case E_NORMAL: base_chassis_ctrl(); break;
         case E_STEP: step_up(); break;
-        case E_JUMP: jump(); break;
+        case E_JUMP_READY: jump_ready(); break;
+        case E_JUMP: jump_task(); break;
         case E_REST:
         case E_ERROR: rest(); break;
     }
@@ -482,20 +493,24 @@ void chassis_coor::base_chassis_ctrl()
         left_leg_ctrl_->leg_clear();
         right_leg_ctrl_->leg_clear();
         if (lqr_ctrl_) lqr_ctrl_->lqr_set_zero(lqr_state_);
-    } else {
+    } else if (!fsm_.off_ground_flag) {
         constexpr float dt = 1.0f / WHEEL_CHASSIS_HZ;
         target_height_ = std::clamp(target_height_ + target_leg_vel_ * dt, STAND_LEG_LEN, NORMAL_HEIGHT_MAX);
     }
-    left_cmd_.target_len = fabsf(lqr_state_.left_theta) < NORMAL_HEIGHT_COMP_ANGLE ?
-                           target_height_ / cosf(lqr_state_.left_theta) : target_height_;
-    right_cmd_.target_len = fabsf(lqr_state_.right_theta) < NORMAL_HEIGHT_COMP_ANGLE ?
-                            target_height_ / cosf(lqr_state_.right_theta) : target_height_;
     if (fsm_.off_ground_flag) {
-        left_cmd_.target_len = right_cmd_.target_len = target_height_;
         const float target_rad = STAND_LEG_RAD - lqr_state_.theta;
         left_cmd_.rad_error = wrap_angle(target_rad - left_cmd_.current_rad);
         right_cmd_.rad_error = wrap_angle(target_rad - right_cmd_.current_rad);
+        return;
     }
+
+    const float delta_h = get_step_height_diff();
+    const float left_height = target_height_ - std::max(0.0f, delta_h);
+    const float right_height = target_height_ - std::max(0.0f, -delta_h);
+    left_cmd_.target_len = fabsf(lqr_state_.left_theta) < NORMAL_HEIGHT_COMP_ANGLE ?
+                           left_height / cosf(lqr_state_.left_theta) : left_height;
+    right_cmd_.target_len = fabsf(lqr_state_.right_theta) < NORMAL_HEIGHT_COMP_ANGLE ?
+                            right_height / cosf(lqr_state_.right_theta) : right_height;
     left_cmd_.target_len = std::clamp(left_cmd_.target_len, LEG_LEN_MIN, LEG_LEN_MAX);
     right_cmd_.target_len = std::clamp(right_cmd_.target_len, LEG_LEN_MIN, LEG_LEN_MAX);
 }
@@ -503,9 +518,6 @@ void chassis_coor::base_chassis_ctrl()
 void chassis_coor::rest()
 {
     if (!state_entry_) return;
-    left_leg_ctrl_->leg_disable();
-    right_leg_ctrl_->leg_disable();
-    if (lqr_ctrl_) lqr_ctrl_->lqr_disable();
     base_data_observer_->reset_wheel_odometry();
     leg_motion_distance_ = 0.0f;
     leg_motion_ready_ = false;
@@ -521,13 +533,16 @@ void chassis_coor::rest()
     target_height_ = NORMAL_INIT_HEIGHT;
 }
 
-void chassis_coor::jump() {}
+void chassis_coor::jump_ready() {}
+
+void chassis_coor::jump_task() {}
 
 void chassis_coor::step_up()
 {
-    leg_force_estimate();
-    if (step_phase_ == step_phase::approach && step_collision_detected())
-        step_phase_ = step_phase::swing_back;
+    if (step_phase_ == step_phase::approach) {
+        leg_force_estimate();
+        if (step_collision_detected()) step_phase_ = step_phase::swing_back;
+    }
 
     const bool recovering = step_recovering();
     if (recovering || fsm_.off_ground_flag) {
@@ -545,10 +560,8 @@ void chassis_coor::step_up()
 
 bool chassis_coor::step_collision_detected() const
 {
-    const auto& left = wheel_force_.left;
-    const auto& right = wheel_force_.right;
-    return (left.valid && left.external_force > STEP_RESISTANCE_THRESHOLD)
-        || (right.valid && right.external_force > STEP_RESISTANCE_THRESHOLD);
+    return wheel_external_force_[0] > STEP_RESISTANCE_THRESHOLD
+        || wheel_external_force_[1] > STEP_RESISTANCE_THRESHOLD;
 }
 
 void chassis_coor::restart()
@@ -645,13 +658,5 @@ void chassis_coor::chassis_actuator()
     if (restart_pending_) {
         restart();
         restart_pending_ = false;
-    }
-
-    if (lqr_ctrl_) {
-        const bool step_mode = fsm_.ctrl == E_STEP;
-        bsp_uart_printf(E_UART_1, "%f,%f,%f,%f\r\n",
-                        right_cmd_.target_len, right_cmd_.current_len,
-                        step_mode ? wheel_force_.left.external_force : NAN,
-                        step_mode ? wheel_force_.right.external_force : NAN);
     }
 }

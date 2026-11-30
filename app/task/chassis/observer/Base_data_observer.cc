@@ -29,15 +29,12 @@ float joint_angle(float angle) {
 }
 
 Observer::joints joint_map(const motor::dm::feedback_t &feedback,
-                         const motor::dm::param_t &param, float offset, float dir) {
+                         float offset, float dir) {
     Observer::joints result {};
-    result.master_id = param.master_id;
-    result.slave_id = param.slave_id;
     result.timestamp = feedback.timestamp;
     if(feedback.timestamp == 0) return result;
     result.pos_ = joint_angle(dir * feedback.pos+ offset);
     result.vel_ = dir * feedback.vel;
-    result.tor = dir * feedback.torque;
     result.state = feedback.err;
     return result;
 }
@@ -67,14 +64,14 @@ void Observer::Base_data_observer::chassis_tick() {
     }
     wheel_process(left, LEFT_MOTOR_DIR, left_, data_.motor_left);
     wheel_process(right, RIGHT_MOTOR_DIR, right_, data_.motor_right);
-    data_.j1 = joint_map(joint[0], *comp_.right_forward->get_param(), J1_OFFSET, J1_dir);
-    data_.j2 = joint_map(joint[1], *comp_.right_back->get_param(), J2_OFFSET, J2_dir);
-    data_.j3 = joint_map(joint[2], *comp_.left_back->get_param(), J3_OFFSET, J3_dir);
-    data_.j4 = joint_map(joint[3], *comp_.left_forward->get_param(), J4_OFFSET, J4_dir);
+    data_.j1 = joint_map(joint[0], J1_OFFSET, J1_dir);
+    data_.j2 = joint_map(joint[1], J2_OFFSET, J2_dir);
+    data_.j3 = joint_map(joint[2], J3_OFFSET, J3_dir);
+    data_.j4 = joint_map(joint[3], J4_OFFSET, J4_dir);
     data_.body = {
         body.pitch, body.yaw, body.roll,
         body.gyro[0], body.gyro[1], body.gyro[2],
-        body.accel[0], body.accel[1], body.accel[2]
+        body.accel[0], body.accel[2]
     };
 }
 
@@ -91,15 +88,9 @@ void Observer::Base_data_observer::wheel_process(const motor::dji::feedback_t &f
         history.sampled = true;
     }
     history.last_angle = feedback.raw.angle;
-    const double wheel_total_angle = dir * static_cast<double>(history.rotor_count) * wheel_rad_per_count;
-    double angle = std::fmod(wheel_total_angle, two_pi_double);
-    if(angle < 0) angle += two_pi_double;
-    result.angle = static_cast<float>(angle);
-    if(result.angle >= two_pi) result.angle = 0; // float 舍入时仍保持半开区间
-    result.total_angle = static_cast<float>(wheel_total_angle);
+    result.total_angle = static_cast<float>(dir * static_cast<double>(history.rotor_count) * wheel_rad_per_count);
     result.angular_velocity = dir * feedback.raw.speed * two_pi / (60.0f * reduction);
     const float current = feedback.raw.current * (20.0f / 16384.0f);
     result.torque = dir * current * rotor_torque_constant * reduction;
-    result.distance = static_cast<float>(wheel_total_angle * WHEEL_RADIUS);
     result.linear_velocity = result.angular_velocity * WHEEL_RADIUS;
 }

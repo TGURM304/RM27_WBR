@@ -73,6 +73,7 @@ void LegController::leg_clear()
 
 void LegController::leg_disable()
 {
+    if (!ctrl_flag) return;
     ctrl_flag = false;
     leg_clear();
 }

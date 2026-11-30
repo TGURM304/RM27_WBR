@@ -16,23 +16,22 @@ struct comp_ptr {
 };
 
 struct joints {
-    float pos_, vel_, tor; // rad [-π, π)、rad/s、N·m
-    uint8_t state, master_id, slave_id; // state 是 DM 错误码
+    float pos_, vel_; // rad [-π, π)、rad/s
+    uint8_t state; // DM 错误码
     uint32_t timestamp; // 最后反馈时间，ms；0 表示尚未收到反馈
 };
 
 struct motors {
-    float angle; // 轮轴单圈角，rad，[0, 2π)
     float total_angle; // 相对计零的有符号轮轴累计角，rad
     float angular_velocity, torque; // rad/s、N·m（电流估算）
-    float distance, linear_velocity; // m、m/s，有符号
+    float linear_velocity; // m/s，有符号
     uint32_t timestamp; // 最后反馈时间，ms
 };
 
 struct body_posture {
     float body_theta, body_phi, body_roll; // pitch、yaw、roll，rad
     float body_gyro_roll, body_gyro_pitch, body_gyro_yaw; // 绕机体 X/Y/Z 轴的角速度，rad/s
-    float body_x_acc, body_y_acc, body_z_acc; // m/s²，未扣除重力
+    float body_x_acc, body_z_acc; // m/s²，未扣除重力
 };
 
 struct chassis_basedata {

@@ -119,11 +119,6 @@ void ChassisLQR::forward_feed(const float (&basis)[10])
     for (int i = 0; i < 4; ++i)
         for (int j = 0; j < 10; ++j)
             ud[i] += kU_dPoly_whole[i][j] * basis[j];
-
-    output_.forward_T_wl = ud[0];
-    output_.forward_T_wr = ud[1];
-    output_.forward_T_bl = ud[2];
-    output_.forward_T_br = ud[3];
     output_.T_w_l += ud[0];
     output_.T_w_r += ud[1];
     output_.T_b_l += ud[2];
@@ -143,6 +138,7 @@ void ChassisLQR::lqr_set_zero(chassis_state zero_state)
 
 void ChassisLQR::lqr_disable()
 {
+    if (!enable_flag) return;
     enable_flag = false;
     target_pos = {};
     output_ = {};

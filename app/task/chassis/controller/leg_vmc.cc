@@ -41,14 +41,23 @@ std::pair<float,float> torque_clc(const vmc_coefficients& c, float tor_M, float 
 //first:小腿电机扭矩，second:大腿电机扭矩
 std::pair<float,float> vmc_pol_clc(float theta1, float theta2,
     float tor_M, float force_L) {
+    if (tor_M == 0.0f && force_L == 0.0f) return {};
     return torque_clc(vmc_coeff_clc(theta1, theta2), tor_M, force_L);
 }
 
 std::pair<float,float> vmc_co_clc(float theta1, float theta2, float force_x,
     float force_y, float leg_phi) {
+    if (force_x == 0.0f && force_y == 0.0f) return {};
     const auto c = vmc_coeff_clc(theta1, theta2);
     const float cos_phi = cosf(leg_phi), sin_phi = sinf(leg_phi);
     const float force_L = force_x * cos_phi + force_y * sin_phi;
     const float tor_M = c.len * (-force_x * sin_phi + force_y * cos_phi);
     return torque_clc(c, tor_M, force_L);
+}
+
+std::pair<float,float> vmc_pol_inverse(float theta1, float theta2, float torque_small, float torque_big) {
+    const auto c = vmc_coeff_clc(theta1, theta2);
+    const float moment = torque_small + torque_big;
+    const float force = fabsf(c.j_len) < 1e-6f ? NAN : (torque_small - c.j_phi * moment) / c.j_len;
+    return {moment, force};
 }

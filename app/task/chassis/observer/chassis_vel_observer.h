@@ -11,12 +11,6 @@ namespace Observer
 {
     typedef struct
     {
-        float acc_x;//IMU X 轴最近8次平均加速度，m/s²；窗口未满使用已有样本
-        float hip_vel_left, hip_vel_right;//左右髋关节的速度，slip中有
-    }chassis_raw;
-    typedef struct
-    {
-        chassis_raw raw_data;
         float kalman_vel, kalman_acc;
         double p_vv, p_va, p_aa; // 后验协方差，P 对称，仅保存三个独立元素
     }kalm_data;
@@ -36,7 +30,7 @@ namespace Observer
         bool enabled_ = false;
         bool initialized_ = false;
         kalm_data data_{};
-        filter::moving_average_filter<8> acc_filter_{};
+        filter::moving_average_filter<8> acc_filter_{}; // IMU X 轴加速度，窗口未满时使用已有样本
     };
 }
 

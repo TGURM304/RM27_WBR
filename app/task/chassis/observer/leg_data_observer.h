@@ -42,7 +42,6 @@ namespace Observer
             result.second = leg_data_right;
             return result;
         }
-        float left_raw, left_phi_raw;
     private:
         bool leg_clear_flag = true; 
         leg_data leg_data_left = {0}, leg_data_right = {0};

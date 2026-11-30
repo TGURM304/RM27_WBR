@@ -24,9 +24,8 @@ void ChassisVelObserver::kalman_clc(float raw_acc, float raw_left, float raw_rig
                                    float q_vv, float q_aa, float r_vv, float r_aa)
 {
     if (!enabled_) return;
-    data_.raw_data = {acc_filter_.update(raw_acc), raw_left, raw_right};
+    const double acceleration = acc_filter_.update(raw_acc);
     const double velocity = 0.5 * (static_cast<double>(raw_left) + raw_right);
-    const double acceleration = data_.raw_data.acc_x;
     if (!initialized_) {
         data_.kalman_vel = static_cast<float>(velocity);
         data_.kalman_acc = static_cast<float>(acceleration);

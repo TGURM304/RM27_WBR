@@ -20,9 +20,6 @@ namespace Controller
     {
         float T_w_l,T_w_r;
         float T_b_l,T_b_r;
-        // 拟合模式的静态配平前馈分量，已计入对应的 T_*。
-        float forward_T_wl,forward_T_wr;
-        float forward_T_bl,forward_T_br;
     }output;
     // 根据底盘状态和速度指令计算左右轮及左右腿的模型扭矩。
     class ChassisLQR
@@ -47,7 +44,7 @@ namespace Controller
         void lqr_disable();
         // 从禁用切换到使能时，以当前状态设零。
         void lqr_enable(const chassis_state& state);
-        // 按值读取四路模型扭矩及各自的前馈分量，单位为 N·m。
+        // 按值读取四路模型扭矩，单位为 N·m。
         [[nodiscard]] output get_output() const { return output_; }
         // 本轮 LQR 使用的目标/当前位移，均相对 LQR 零点，单位 m。
         [[nodiscard]] float get_target_x() const { return target_pos.x; }
