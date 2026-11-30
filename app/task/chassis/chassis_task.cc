@@ -37,7 +37,7 @@ motor::dm::param_t joint_param() {
     };
     Observer::Base_data_observer base(motors);
     Observer::Leg_observer legs(20.0f);
-    const controller::pid::pid_para_t len{8, 0, 0, 0, 0.65f}, speed{300, 20, 0, 70, 130};
+    const controller::pid::pid_para_t len{8, 0, 0, 0, 0.65f}, speed{200, 15, 0, 70, 150};
     const controller::pid::pid_para_t rad{20, 0, 0, 0, 5}, omega{10, 1, 0, 8, 18};
     Controller::LegController leg_ctrl[] = {{len, speed, rad, omega}, {len, speed, rad, omega}};
     Controller::ChassisLQR lqr_ctrl_{};
