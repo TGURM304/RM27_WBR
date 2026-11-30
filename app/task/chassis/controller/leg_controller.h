@@ -7,6 +7,7 @@
 
 #include "controller/pid.h"
 #include "leg_vmc.h"
+#include "planner/tracking_differ.h"
 
 namespace Controller
 {
@@ -40,19 +41,14 @@ namespace Controller
         public:
         LegController();
         LegController(controller::pid::pid_para_t leg_len_parm, controller::pid::pid_para_t leg_speed_parm,
-                controller::pid::pid_para_t leg_rad_parm, controller::pid::pid_para_t leg_omega_parm)
-        {
-            len_pid.init(leg_len_parm);
-            speed_pid.init(leg_speed_parm);
-            rad_pid.init(leg_rad_parm);
-            omega_pid.init(leg_omega_parm);
-        }
+                controller::pid::pid_para_t leg_rad_parm, controller::pid::pid_para_t leg_omega_parm);
         // 两个开关分别控制腿长和腿摆角闭环，前馈由总使能控制。
         void leg_ctrl_clc(leg_ctrl_data ctrl, bool enable_len, bool enable_rad);
         void leg_clear();
         void leg_disable();
         void leg_enable();
         out_put_tor get_output(){return output_;};
+        [[nodiscard]] std::array<float, 2> get_len_reference() const { return len_reference_; }
         private:
             void leg_forward_clc();
             void leg_len_ctrl();
@@ -60,6 +56,9 @@ namespace Controller
             leg_ctrl_data leg_ctrl_{};
             out_put_tor output_{};
             bool ctrl_flag = false;
+            bool len_td_ready_ = false;
+            planner::tracking_differ len_td_;
+            std::array<float, 2> len_reference_{}; // m、m/s
             controller::pid len_pid, speed_pid, rad_pid, omega_pid;
     };
 }

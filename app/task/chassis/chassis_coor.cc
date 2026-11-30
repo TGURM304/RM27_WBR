@@ -5,6 +5,7 @@
 #include "chassis_coor.h"
 #include "chassis_data_conifg.h"
 #include "bsp/time.h"
+#include "bsp/uart.h"
 #include <algorithm>
 #include <cmath>
 
@@ -658,5 +659,15 @@ void chassis_coor::chassis_actuator()
     if (restart_pending_) {
         restart();
         restart_pending_ = false;
+    }
+
+    if (++leg_debug_ticks_ >= LEG_LEN_TD_DEBUG_DIV) {
+        leg_debug_ticks_ = 0;
+        const auto [left_len_td, left_speed_td] = left_leg_ctrl_->get_len_reference();
+        const auto [right_len_td, right_speed_td] = right_leg_ctrl_->get_len_reference();
+        bsp_uart_printf_async(E_UART_1, "%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%u\r\n",
+                              left_cmd_.current_len, left_cmd_.current_speed, left_len_td, left_speed_td,
+                              right_cmd_.current_len, right_cmd_.current_speed, right_len_td, right_speed_td,
+                              static_cast<unsigned>(fsm_.off_ground_flag));
     }
 }

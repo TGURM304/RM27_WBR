@@ -135,6 +135,7 @@ namespace Coordinator
         Base_data_observer *base_data_observer_;
         comp_ptr motors_;
         bool state_entry_ = true, restart_pending_ = false;
+        unsigned leg_debug_ticks_ = 0;
         enum class step_phase { approach, swing_back, retract };
         step_phase step_phase_ = step_phase::approach;
         ctrl_enum remote_mode_ = E_REST;

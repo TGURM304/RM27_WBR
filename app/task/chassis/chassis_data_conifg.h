@@ -63,6 +63,10 @@
 #define LEG_STATIC_OFFSET (0)
 #define LEG_LEN_MAX (0.35f)
 #define LEG_LEN_MIN (0.155f)
+#define LEG_LEN_TD_OMEGA (15.0f) // rad/s
+#define LEG_LEN_TD_ZETA (1.15f)
+#define LEG_LEN_TD_MAX_SPEED (0.5f) // m/s
+#define LEG_LEN_TD_DEBUG_DIV (5u) // 串口输出间隔，tick
 #define STEP_LEG_LEN (0.35f)
 #define STEP_RETRACT_LEG_LEN (0.15f)
 #define STEP_GETUP_LEN (0.20f)

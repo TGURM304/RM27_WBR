@@ -9,6 +9,12 @@ using namespace Controller;
 
 LegController::LegController():LegController({}, {}, {}, {}) {}
 
+LegController::LegController(controller::pid::pid_para_t leg_len_parm, controller::pid::pid_para_t leg_speed_parm,
+    controller::pid::pid_para_t leg_rad_parm, controller::pid::pid_para_t leg_omega_parm)
+    : len_td_(LEG_LEN_TD_OMEGA, LEG_LEN_TD_ZETA, WHEEL_CHASSIS_HZ),
+      len_pid(leg_len_parm), speed_pid(leg_speed_parm), rad_pid(leg_rad_parm), omega_pid(leg_omega_parm)
+{}
+
 void LegController::leg_ctrl_clc(leg_ctrl_data ctrl, bool enable_len, bool enable_rad)
 {
     leg_ctrl_ = ctrl;
@@ -20,6 +26,8 @@ void LegController::leg_ctrl_clc(leg_ctrl_data ctrl, bool enable_len, bool enabl
     } else {
         len_pid.clear();
         speed_pid.clear();
+        len_td_ready_ = false;
+        len_reference_ = {};
     }
     if (enable_rad) {
         leg_rad_ctrl();
@@ -43,8 +51,15 @@ void LegController::leg_forward_clc()
 
 void LegController::leg_len_ctrl()
 {
-    constexpr float dt = 1.0f / 1000.0f;
-    const float target_speed = len_pid.update(leg_ctrl_.current_len, leg_ctrl_.target_len, dt);
+    constexpr float dt = 1.0f / WHEEL_CHASSIS_HZ;
+    if (!len_td_ready_) {
+        len_td_.clear(leg_ctrl_.current_len);
+        len_td_ready_ = true;
+    }
+    len_reference_ = len_td_.update(leg_ctrl_.target_len, LEG_LEN_TD_MAX_SPEED);
+    const auto [len_td, speed_td] = len_reference_;
+    const float speed_correction = len_pid.update(leg_ctrl_.current_len, len_td, dt);
+    const float target_speed = speed_td + speed_correction;
     const float force_L = speed_pid.update(leg_ctrl_.current_speed, target_speed, dt);
     const auto tor = vmc_pol_clc(leg_ctrl_.small_rad, leg_ctrl_.big_rad, 0.0f, force_L);
     output_.len_ctrl_small = tor.first;
@@ -75,6 +90,8 @@ void LegController::leg_disable()
 {
     if (!ctrl_flag) return;
     ctrl_flag = false;
+    len_td_ready_ = false;
+    len_reference_ = {};
     leg_clear();
 }
 
