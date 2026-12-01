@@ -396,18 +396,25 @@ void chassis_coor::chassis_command()
         step_getup_ = mode == E_STEP && next == E_STAND;
         step_phase_ = step_phase::approach;
         restart_pending_ = next == E_ERROR;
-        if (next == E_JUMP) fsm_.jump_ = {};
+        if (next == E_JUMP) {
+            fsm_.jump_ = jump_phase::thrust;
+            fsm_.off_ground_flag = false;
+            off_ground_ticks_ = on_ground_ticks_ = 0;
+        }
     }
 
-    off_ground_check(next);
-    if (next == E_JUMP) {
-        auto& jump = fsm_.jump_;
-        if (jump.phase == jump_phase::thrust && fsm_.off_ground_flag) {
-            jump.phase = jump_phase::flight;
-        } else if (jump.phase == jump_phase::flight && !fsm_.off_ground_flag) {
-            jump.phase = jump_phase::landing;
+    if (next == E_JUMP && fsm_.jump_ == jump_phase::thrust) {
+        if (c.left_leg_state.current_len > JUMP_THRUST_END_LEN &&
+            c.right_leg_state.current_len > JUMP_THRUST_END_LEN) {
+            fsm_.jump_ = jump_phase::flight;
+            fsm_.off_ground_flag = true;
         }
-    } else if (next == E_STEP) {
+    } else {
+        off_ground_check(next);
+        if (next == E_JUMP && !fsm_.off_ground_flag) fsm_.jump_ = jump_phase::landing;
+    }
+
+    if (next == E_STEP) {
         if (step_phase_ == step_phase::approach) {
             leg_force_estimate();
             if (wheel_external_force_[0] > STEP_RESISTANCE_THRESHOLD ||
@@ -562,25 +569,17 @@ void chassis_coor::jump_ready()
 
 void chassis_coor::jump_task()
 {
-    auto& jump = fsm_.jump_;
-    switch (jump.phase) {
-        case jump_phase::thrust:
-            return;
-        case jump_phase::flight:
-            left_cmd_.target_len = right_cmd_.target_len = JUMP_FLIGHT_LEG_LEN;
-            break;
-        case jump_phase::landing:
-            jump.left_recovered |= left_cmd_.current_len <= JUMP_LANDING_LEG_LEN;
-            jump.right_recovered |= right_cmd_.current_len <= JUMP_LANDING_LEG_LEN;
-            left_cmd_.target_len = jump.left_recovered ? JUMP_LANDING_LEG_LEN : left_cmd_.current_len;
-            right_cmd_.target_len = jump.right_recovered ? JUMP_LANDING_LEG_LEN : right_cmd_.current_len;
-            break;
+    if (jump_thrusting()) return;
+    if (!fsm_.off_ground_flag) {
+        left_cmd_.target_len = right_cmd_.target_len = JUMP_LANDING_LEG_LEN;
+        return;
     }
-    if (fsm_.off_ground_flag) {
-        const float target_rad = STAND_LEG_RAD - lqr_state_.theta;
-        left_cmd_.rad_error = wrap_angle(target_rad - left_cmd_.current_rad);
-        right_cmd_.rad_error = wrap_angle(target_rad - right_cmd_.current_rad);
-    }
+
+    left_cmd_.target_len = left_cmd_.current_len;
+    right_cmd_.target_len = right_cmd_.current_len;
+    const float target_rad = STAND_LEG_RAD - lqr_state_.theta;
+    left_cmd_.rad_error = wrap_angle(target_rad - left_cmd_.current_rad);
+    right_cmd_.rad_error = wrap_angle(target_rad - right_cmd_.current_rad);
 }
 
 void chassis_coor::step_up()
@@ -634,7 +633,8 @@ void chassis_coor::chassis_controller()
     }
     left_leg_ctrl_->leg_enable();
     right_leg_ctrl_->leg_enable();
-    if (driving) {
+    const bool jump_airborne = command_.mode == E_JUMP && fsm_.off_ground_flag;
+    if (driving && !jump_airborne) {
         constexpr float support_force_y = CAR_WEIGHT / 2.0f * 9.8f;
         left_cmd_.forward_force_L = support_force_y * sinf(left_cmd_.current_rad);
         right_cmd_.forward_force_L = support_force_y * sinf(right_cmd_.current_rad);
@@ -696,11 +696,11 @@ void chassis_coor::chassis_actuator()
 
     if (++leg_debug_ticks_ >= LEG_LEN_TD_DEBUG_DIV) {
         leg_debug_ticks_ = 0;
-        const auto [left_len_td, left_speed_td] = left_leg_ctrl_->get_len_reference();
-        const auto [right_len_td, right_speed_td] = right_leg_ctrl_->get_len_reference();
-        bsp_uart_printf_async(E_UART_1, "%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%u\r\n",
-                              left_cmd_.current_len, left_cmd_.current_speed, left_len_td, left_speed_td,
-                              right_cmd_.current_len, right_cmd_.current_speed, right_len_td, right_speed_td,
-                              static_cast<unsigned>(fsm_.off_ground_flag));
+        bsp_uart_printf_async(E_UART_1, "%.5f,%.5f,%.5f,%.5f,%.5f,%u,%u,%.5g,%.5g,%u\r\n",
+                              left_cmd_.current_len, left_cmd_.current_speed,
+                              static_cast<float>(fsm_.off_ground_flag),
+                              left_cmd_.target_len, right_cmd_.target_len,
+                              static_cast<unsigned>(command_.mode), static_cast<unsigned>(fsm_.jump_),
+                              wheel_support_force_.first, wheel_support_force_.second, off_ground_ticks_);
     }
 }

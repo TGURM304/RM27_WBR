@@ -98,7 +98,7 @@ namespace Coordinator
             return command_.mode == E_NORMAL || command_.mode == E_STEP || jump_mode(command_.mode);
         }
         [[nodiscard]] bool jump_thrusting() const {
-            return command_.mode == E_JUMP && fsm_.jump_.phase == jump_phase::thrust;
+            return command_.mode == E_JUMP && fsm_.jump_ == jump_phase::thrust;
         }
         [[nodiscard]] bool lqr_active() const {
             return driving_mode() && !fsm_.off_ground_flag && !step_recovering();
@@ -142,10 +142,7 @@ namespace Coordinator
         chassis_output output_{};
         enum class jump_phase { thrust, flight, landing };
         struct chassis_fsm {
-            struct jump_state {
-                jump_phase phase = jump_phase::thrust;
-                bool left_recovered = false, right_recovered = false;
-            } jump_{};
+            jump_phase jump_ = jump_phase::thrust;
             struct slip_state {
                 float left_hip_vel, right_hip_vel;//这里是髋关节的运动线速度
                 /*

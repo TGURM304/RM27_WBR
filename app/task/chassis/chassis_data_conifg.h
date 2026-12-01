@@ -68,10 +68,10 @@
 #define LEG_LEN_TD_MAX_SPEED (0.5f) // m/s
 #define LEG_LEN_TD_DEBUG_DIV (5u) // 串口输出间隔，tick
 #define JUMP_READY_LEG_LEN (0.14f) // m
-#define JUMP_FLIGHT_LEG_LEN (0.18f) // m
+#define JUMP_THRUST_END_LEN (0.35f) // m，双腿均严格超过时结束蹬伸
 #define JUMP_LANDING_LEG_LEN (0.18f) // m
-#define JUMP_THRUST_SMALL_TORQUE (20.0f) // N·m，模型关节方向
-#define JUMP_THRUST_BIG_TORQUE (-20.0f) // N·m，模型关节方向
+#define JUMP_THRUST_SMALL_TORQUE (30.0f) // N·m，模型关节方向
+#define JUMP_THRUST_BIG_TORQUE (-30.0f) // N·m，模型关节方向
 #define STEP_LEG_LEN (0.35f)
 #define STEP_RETRACT_LEG_LEN (0.15f)
 #define STEP_GETUP_LEN (0.20f)
