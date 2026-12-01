@@ -35,9 +35,9 @@ namespace Controller
         // 使用同样的固定 K 矩阵布局，小板凳平衡模式。
         void lqr_clc_bench(float target_vel, float target_omega, chassis_state state,
             const float (*gain)[10]);
-        // 用当前左右腿长（m）拟合 K 和静态前馈 Ud，输出 K 反馈与 Ud 之和。
+        // 用当前左右腿长（m）拟合 K，按需叠加静态配平力矩 Ud。
         void lqr_clc_fitted(float target_vel, float target_omega, const chassis_state& state,
-            float left_len, float right_len);
+            float left_len, float right_len, bool enable_feedforward = true);
         // 用给定状态重设位移和偏航零点，清空输出，下一次使能计算时重新对齐参考。
         void lqr_set_zero(chassis_state zero_state);
         // 停止控制，立即清空扭矩输出和积分参考。

@@ -43,7 +43,8 @@ Keep ISRs and HAL callbacks short. Defer work through callbacks, queues, notific
 ## CubeMX, Testing, and PRs
 
 - Read [PROJECT.md](app/task/chassis/PROJECT.md) before chassis development. It records confirmed model-data requirements and unresolved implementation details; do not turn unresolved items into assumed configuration.
-- Chassis work follows the author's preference for focused responsibilities, explicit dependencies and necessary state only. Keep units, directions and call contracts clear; avoid redundant conversion and speculative frameworks.
+- Favor high cohesion and low coupling throughout the project. Keep related calculations, configuration, state, and reset behavior with their owning capability. Pass only the data each caller or callee needs through explicit interfaces. Keep units, directions, validity, and update order clear at those boundaries.
+- In chassis work, keep device binding and the periodic call order in the task. Let the coordinator handle cross-module sequencing and mode policy. Keep observations, control calculations, and device output with their respective owners. A change to device mapping or an algorithm's internal state should stay local whenever the interface contract still holds.
 
 - This is an STM32H723 embedded robot framework built with CMake.
 - The project uses FreeRTOS. Prefer clear task, queue, semaphore, timer, and event-group based designs when they simplify concurrency.

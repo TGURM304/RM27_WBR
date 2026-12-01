@@ -92,7 +92,7 @@ void ChassisLQR::lqr_clc_bench(float target_vel, float target_omega, chassis_sta
 }
 
 void ChassisLQR::lqr_clc_fitted(float target_vel, float target_omega, const chassis_state& state,
-    float left_len, float right_len)
+    float left_len, float right_len, bool enable_feedforward)
 {
     if (!enable_flag) {
         output_ = {};
@@ -110,7 +110,7 @@ void ChassisLQR::lqr_clc_fitted(float target_vel, float target_omega, const chas
     const float delta_len = std::clamp(mean_leg_len, 0.15f, 0.32f) - 0.23f;
     const float feed_dis = (2.142075f - 6.214766f * delta_len) * delta_len - 0.280264f;
     lqr_feedback_clc(target_vel, target_omega, state, matrix_K, feed_dis);
-    forward_feed(basis);
+    if (enable_feedforward) forward_feed(basis);
 }
 
 void ChassisLQR::forward_feed(const float (&basis)[10])

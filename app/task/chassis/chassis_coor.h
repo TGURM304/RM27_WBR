@@ -47,28 +47,13 @@ namespace Coordinator
         E_ERROR,
         E_JUMP_READY
     }ctrl_enum;//用于枚举机器人当前状态
-    typedef struct
+    struct chassis_command_data
     {
-        float left_hip_vel, right_hip_vel;//这里是髋关节的运动线速度
-        /*
-         * 定义：轮子中心相对地面的线速度为vel_wheel_l/r，腿部运行的腿长为l，腿长变化速度为dot_l
-         * 腿部相对竖直方向的摆角角度为theta（使用竖直的时候为0的坐标系，是LQR那一部分的建模的腿部摆角theta）
-         * ，腿部角速度为dot_theta
-         * 于是可以得到：hip_vel = vel_wheel + l*dot_theta*cos(theta) + sin(theta)*dot_l
-         * 其中vel_wheel不是我们的轮编码器对应的轮子编码器的反馈速度，首先我们求输出轴相对地面的绝对角速度
-         * 编码器角速度为encoder_omega，输出轴角速度为out_omega，out_omega = encoder_omega + dot_GW
-         * dot_GW为电机安装杆角速度，由两关节角度和角速度解算，与虚拟腿角速度dot_theta区分。
-         * hip_gry = (right_hip_vel - left_hip_vel)/2/两轮半轮距
-         */
-        float ins_yaw_gry, hip_gry;//陀螺仪获得的yaw角速度和轮子解算后的yaw转速
-        float confidence; // 打滑置信度，[0,1]
-    }slip;
-    typedef struct
-    {
-        ctrl_enum ctrl;//底盘的控制状态机
-        slip slip_;
-        bool off_ground_flag;
-    }chassis_fsm;
+        float target_vel = 0.0f; // m/s
+        float target_omega = 0.0f; // rad/s
+        float target_leg_vel = 0.0f; // m/s
+        ctrl_enum mode = E_REST;
+    };
     typedef struct
     {
         float acc_z; // 机体竖直运动加速度，向上为正，已去重力，m/s²
@@ -88,13 +73,12 @@ namespace Coordinator
         base_data_observer_(base_data_observer), motors_(motors)
         { kalman_vel_observer_.enable(); };
         void chassis_observer();//调用下面的两个私有的结构体更新内容
-        void chassis_command();//负责解析命令
-        void chassis_condition();//做状态机规划，修改当前的控制状态
+        void chassis_command();//解析遥控、处理保护并更新控制命令
         void chassis_scheduler();//做规划，对解析的命令转化成控制要求
         void chassis_controller();//控制机器人运动，计算机器人运动电机所需力矩
         void chassis_actuator();//输出电机力矩
         [[nodiscard]] const chassis_output& get_output() const { return output_; }
-        [[nodiscard]] ctrl_enum get_state() const { return fsm_.ctrl; }
+        [[nodiscard]] chassis_command_data get_command() const { return command_; }
         // 左侧地面高度减右侧，m。双轮着地时有效。
         [[nodiscard]] float get_step_height_diff() const { return chassis_.get_data().step_height_diff; }
         // 左右轮支持力，N，向上为正；几何死点无法反解时为 NaN。
@@ -106,11 +90,19 @@ namespace Coordinator
         void jump_ready();
         void jump_task();
         void step_up();
-        [[nodiscard]] bool step_collision_detected() const;
         [[nodiscard]] bool step_recovering() const {
-            return fsm_.ctrl == E_STEP && step_phase_ != step_phase::approach;
+            return command_.mode == E_STEP && step_phase_ != step_phase::approach;
         }
-        [[nodiscard]] bool driving_mode() const { return fsm_.ctrl == E_NORMAL || fsm_.ctrl == E_STEP; }
+        [[nodiscard]] static bool jump_mode(ctrl_enum mode) { return mode == E_JUMP_READY || mode == E_JUMP; }
+        [[nodiscard]] bool driving_mode() const {
+            return command_.mode == E_NORMAL || command_.mode == E_STEP || jump_mode(command_.mode);
+        }
+        [[nodiscard]] bool jump_thrusting() const {
+            return command_.mode == E_JUMP && fsm_.jump_.phase == jump_phase::thrust;
+        }
+        [[nodiscard]] bool lqr_active() const {
+            return driving_mode() && !fsm_.off_ground_flag && !step_recovering();
+        }
         void rest();//全部电机输出0，并且重新置零所有电机和观测器的积分累计内容
         void restart();//重新置位和重新reset所有电机，然后进行enable
     //打滑检测和机体观测相关内容
@@ -123,7 +115,7 @@ namespace Coordinator
         // 质心参数按腿长更新，平动模型忽略腿长导数及杆臂，按平地纯滚动估计。
         void leg_force_estimate();
         void support_observer(const processed_data& data);
-        void off_ground_check();
+        void off_ground_check(ctrl_enum mode);
         std::pair<float,float> wheel_support(const support_clc_data& left, const support_clc_data& right);
     private:
         float roll_feed(float left_y, float right_y);
@@ -138,22 +130,41 @@ namespace Coordinator
         unsigned leg_debug_ticks_ = 0;
         enum class step_phase { approach, swing_back, retract };
         step_phase step_phase_ = step_phase::approach;
-        ctrl_enum remote_mode_ = E_REST;
-        bool remote_seen_ = false, last_enabled_ = false, start_request_ = false;
-        bool step_request_ = false, step_getup_ = false;
-        unsigned off_ground_ticks_[2]{}, on_ground_ticks_ = 0;
+        chassis_command_data command_{};
+        bool remote_seen_ = false, last_start_selected_ = false, step_getup_ = false;
+        unsigned off_ground_ticks_ = 0, on_ground_ticks_ = 0;
         uint32_t normal_start_ms_ = 0;
-        unsigned slip_quiet_ticks_ = 0;
-        bool kalman_slipping_ = false;
         float leg_motion_distance_ = 0.0f; // 轮编码器里程中的执行机构运动分量，m
         bool leg_motion_ready_ = false;
-        float target_vel_ = 0.0f, target_omega_ = 0.0f; // m/s、rad/s
-        float target_leg_vel_ = 0.0f; // 高度变化速度，m/s
         float target_height_ = NORMAL_INIT_HEIGHT; // m
         chassis_state lqr_state_{};
         leg_ctrl_data left_cmd_{}, right_cmd_{};
         chassis_output output_{};
-        chassis_fsm fsm_{};
+        enum class jump_phase { thrust, flight, landing };
+        struct chassis_fsm {
+            struct jump_state {
+                jump_phase phase = jump_phase::thrust;
+                bool left_recovered = false, right_recovered = false;
+            } jump_{};
+            struct slip_state {
+                float left_hip_vel, right_hip_vel;//这里是髋关节的运动线速度
+                /*
+                 * 定义：轮子中心相对地面的线速度为vel_wheel_l/r，腿部运行的腿长为l，腿长变化速度为dot_l
+                 * 腿部相对竖直方向的摆角角度为theta（使用竖直的时候为0的坐标系，是LQR那一部分的建模的腿部摆角theta）
+                 * ，腿部角速度为dot_theta
+                 * 于是可以得到：hip_vel = vel_wheel + l*dot_theta*cos(theta) + sin(theta)*dot_l
+                 * 其中vel_wheel不是我们的轮编码器对应的轮子编码器的反馈速度，首先我们求输出轴相对地面的绝对角速度
+                 * 编码器角速度为encoder_omega，输出轴角速度为out_omega，out_omega = encoder_omega + dot_GW
+                 * dot_GW为电机安装杆角速度，由两关节角度和角速度解算，与虚拟腿角速度dot_theta区分。
+                 * hip_gry = (right_hip_vel - left_hip_vel)/2/两轮半轮距
+                 */
+                float ins_yaw_gry, hip_gry;//陀螺仪获得的yaw角速度和轮子解算后的yaw转速
+                float confidence; // 打滑置信度，[0,1]
+                unsigned quiet_ticks;
+                bool active;
+            } slip_{};
+            bool off_ground_flag = false;
+        } fsm_{};
         support_clc_data support_data_[2]{};
         filter::moving_average_filter<SUPPORT_ACCEL_AVERAGE_SAMPLES> support_len_acc_[2]{}, support_theta_acc_[2]{};
         bool support_ready_ = false;

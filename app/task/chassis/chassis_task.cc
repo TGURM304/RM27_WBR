@@ -46,7 +46,6 @@ motor::dm::param_t joint_param() {
     for(;;) {
         coor.chassis_observer();
         coor.chassis_command();
-        coor.chassis_condition();
         coor.chassis_scheduler();
         coor.chassis_controller();
         coor.chassis_actuator();
