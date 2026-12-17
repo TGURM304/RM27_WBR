@@ -12,6 +12,22 @@
 using namespace Coordinator;
 
 namespace {
+float wheel_friction_compensation(const Observer::motors& wheel, uint32_t now,
+                                  const chassis_config::wheel_friction_curve& curve)
+{
+    const float omega = wheel.angular_velocity;
+    if (!std::isfinite(omega) || wheel.timestamp == 0 ||
+        now - wheel.timestamp > WHEEL_FORCE_FEEDBACK_TIMEOUT_MS) return 0.0f;
+
+    // 仅限制阻力曲线的取值范围，激活函数使用带方向的实测轮速。
+    const float speed = std::clamp(std::abs(omega), curve.min_speed, chassis_config::wheel_friction_max_speed);
+    const float delta = speed - curve.min_speed;
+    float torque = curve.coeff.back();
+    for (auto i = curve.coeff.size() - 1; i > 0; --i)
+        torque = torque * delta + curve.coeff[i - 1];
+    return std::tanh(omega / chassis_config::wheel_friction_a) * torque;
+}
+
 float wheel_mount_rate(const Observer::leg_data& leg, const Observer::joints& big_joint)
 {
     const float sin_phi = std::sin(leg.leg_phi);
@@ -318,11 +334,11 @@ void chassis_coor::slip_norm()
 void chassis_coor::chassis_command()
 {
     const auto mode = command_.mode;
-    if (mode == E_ERROR) return;
-
     const auto remote = rc::dr16::state();
+    const auto now = bsp_time_get_ms();
     auto requested_mode = E_REST;
     bool start_request = false, step_request = false;
+    bool reset_request = false;
     if (remote.timestamp != 0) {
         if (remote.s_l == 0 && remote.s_r == -1) requested_mode = E_STAND;
         else if (remote.s_l == 0 && remote.s_r == 0) requested_mode = E_STEP;
@@ -332,13 +348,17 @@ void chassis_coor::chassis_command()
         const bool start_selected = requested_mode == E_STAND;
         start_request = remote_seen_ && start_selected && !last_start_selected_;
         step_request = requested_mode == E_STEP && last_start_selected_;
+        reset_request = last_reset_selected_ && start_selected;
         remote_seen_ = true;
         last_start_selected_ = start_selected;
     }
+    // 故障锁存时仍跟踪拨杆，断联前的双下档不能用于复位。
+    last_reset_selected_ = remote.timestamp != 0 && now - remote.timestamp < 100u &&
+                           remote.s_l == -1 && remote.s_r == -1;
+    if (mode == E_ERROR && !reset_request) return;
 
     const auto& b = base_.get_data();
     const auto& c = chassis_.get_data();
-    const auto now = bsp_time_get_ms();
     const float left_angle = wrap_angle(c.left_leg_state.current_rad - STAND_LEG_RAD);
     const float right_angle = wrap_angle(c.right_leg_state.current_rad - STAND_LEG_RAD);
     const bool motors_safe = b.j1.state == 1 && b.j2.state == 1 && b.j3.state == 1 && b.j4.state == 1;
@@ -386,6 +406,7 @@ void chassis_coor::chassis_command()
                 }
                 break;
             case E_ERROR:
+                if (posture_safe) next = E_STAND;
                 break;
         }
     }
@@ -619,10 +640,19 @@ void chassis_coor::chassis_controller()
     const bool balancing = lqr_active();
     const bool thrusting = jump_thrusting();
     if (lqr_ctrl_ && balancing) {
+        const auto& b = base_.get_data();
+        const uint32_t now = bsp_time_get_ms();
+        const auto slow = [now](const Observer::motors& wheel) {
+            return wheel.timestamp != 0 && now - wheel.timestamp <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS &&
+                   std::abs(wheel.linear_velocity) < LQR_TRIM_SPEED;
+        };
+        const bool allow_trim = command_.mode == E_NORMAL && slow(b.motor_left) && slow(b.motor_right);
         lqr_ctrl_->lqr_enable(lqr_state_);
         lqr_ctrl_->lqr_clc_fitted(command_.target_vel, command_.target_omega, lqr_state_,
-                                 left_cmd_.current_len, right_cmd_.current_len, !thrusting);
+                                 left_cmd_.current_len, right_cmd_.current_len, !thrusting, allow_trim);
         output_.lqr = lqr_ctrl_->get_output();
+        output_.lqr.T_w_l += wheel_friction_compensation(b.motor_left, now, chassis_config::left_wheel_friction);
+        output_.lqr.T_w_r += wheel_friction_compensation(b.motor_right, now, chassis_config::right_wheel_friction);
     } else if (lqr_ctrl_) {
         lqr_ctrl_->lqr_disable();
     }

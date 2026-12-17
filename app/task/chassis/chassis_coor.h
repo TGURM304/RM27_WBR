@@ -132,6 +132,7 @@ namespace Coordinator
         step_phase step_phase_ = step_phase::approach;
         chassis_command_data command_{};
         bool remote_seen_ = false, last_start_selected_ = false, step_getup_ = false;
+        bool last_reset_selected_ = false;
         unsigned off_ground_ticks_ = 0, on_ground_ticks_ = 0;
         uint32_t normal_start_ms_ = 0;
         float leg_motion_distance_ = 0.0f; // 轮编码器里程中的执行机构运动分量，m

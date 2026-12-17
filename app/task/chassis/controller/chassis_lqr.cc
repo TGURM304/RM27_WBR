@@ -30,11 +30,11 @@ void ChassisLQR::coef_clc(const float (&basis)[10])
 void ChassisLQR::lqr_clc_staticK(float target_vel, float target_omega, const chassis_state& state,
     const float (*gain)[10])
 {
-    lqr_feedback_clc(target_vel, target_omega, state, gain, 0.0f);
+    lqr_feedback_clc(target_vel, target_omega, state, gain, 0.0f, false);
 }
 
 void ChassisLQR::lqr_feedback_clc(float target_vel, float target_omega, const chassis_state& state,
-    const float (*gain)[10], float feed_dis)
+    const float (*gain)[10], float feed_dis, bool allow_trim)
 {
     current_pos = state;
     current_pos.x -= zero_pos.x;
@@ -48,10 +48,11 @@ void ChassisLQR::lqr_feedback_clc(float target_vel, float target_omega, const ch
     }
     constexpr float dt = 1.0f / WHEEL_CHASSIS_HZ;
     target_pos.x += target_vel * dt;
+    const float position_error = target_pos.x - current_pos.x;
     const float velocity_error = fabsf(target_vel - current_pos.dot_x);
-    if (fabsf(target_vel) > 0.5f || velocity_error > 0.5f)
+    if (fabsf(target_vel) > 0.5f || velocity_error > 0.5f || fabsf(position_error) > LQR_POSITION_EXIT)
         position_enabled = false;
-    else if (fabsf(target_vel) < 0.3f && velocity_error < 0.4f)
+    else if (fabsf(target_vel) < 0.3f && velocity_error < 0.4f && fabsf(position_error) < LQR_POSITION_ENTER)
         position_enabled = true;
     if (!position_enabled)
         target_pos.x = current_pos.x + target_vel * dt;
@@ -59,8 +60,22 @@ void ChassisLQR::lqr_feedback_clc(float target_vel, float target_omega, const ch
     target_pos.dot_x = target_vel;
     target_pos.dot_phi = target_omega;
 
+    const float tracking = position_enabled
+        ? std::clamp(position_error, -LQR_POSITION_LIMIT, LQR_POSITION_LIMIT) : 0.0f;
+    constexpr unsigned delay_ticks = LQR_TRIM_DELAY_MS * WHEEL_CHASSIS_HZ / 1000u;
+    if (!allow_trim || !position_enabled || !std::isfinite(tracking) || !std::isfinite(velocity_error)) {
+        trim_ticks_ = 0;
+    } else if (trim_ticks_ < delay_ticks) {
+        ++trim_ticks_;
+    } else {
+        position_trim_ = std::clamp(position_trim_ + LQR_TRIM_KI * tracking,
+                                    -LQR_TRIM_LIMIT, LQR_TRIM_LIMIT);
+    }
+
+    // tracking 已含目标位移。位置反馈关闭时，实测与自适应偏置仍参与配平。
+    const float position_forward = -feed_dis + position_trim_;
     const float error[10] = {
-        (position_enabled ? target_pos.x - current_pos.x : 0.0f) - feed_dis,
+        tracking + position_forward,
         target_pos.dot_x - current_pos.dot_x,
         wrap_angle(target_pos.phi - current_pos.phi),
         target_pos.dot_phi - current_pos.dot_phi,
@@ -92,7 +107,7 @@ void ChassisLQR::lqr_clc_bench(float target_vel, float target_omega, chassis_sta
 }
 
 void ChassisLQR::lqr_clc_fitted(float target_vel, float target_omega, const chassis_state& state,
-    float left_len, float right_len, bool enable_feedforward)
+    float left_len, float right_len, bool enable_feedforward, bool allow_trim)
 {
     if (!enable_flag) {
         output_ = {};
@@ -109,7 +124,7 @@ void ChassisLQR::lqr_clc_fitted(float target_vel, float target_omega, const chas
     const float mean_leg_len = 0.5f * (left_len + right_len);
     const float delta_len = std::clamp(mean_leg_len, 0.15f, 0.32f) - 0.23f;
     const float feed_dis = (2.142075f - 6.214766f * delta_len) * delta_len - 0.280264f;
-    lqr_feedback_clc(target_vel, target_omega, state, matrix_K, feed_dis);
+    lqr_feedback_clc(target_vel, target_omega, state, matrix_K, feed_dis, allow_trim);
     if (enable_feedforward) forward_feed(basis);
 }
 
@@ -130,6 +145,7 @@ void ChassisLQR::lqr_set_zero(chassis_state zero_state)
     zero_pos = {};
     zero_pos.x = zero_state.x;
     zero_pos.phi = zero_state.phi;
+    trim_ticks_ = 0;
     target_pos = {};
     output_ = {};
     reference_ready = false;
@@ -140,6 +156,7 @@ void ChassisLQR::lqr_disable()
 {
     if (!enable_flag) return;
     enable_flag = false;
+    trim_ticks_ = 0;
     target_pos = {};
     output_ = {};
     reference_ready = false;

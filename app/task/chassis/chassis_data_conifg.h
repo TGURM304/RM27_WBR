@@ -93,6 +93,13 @@
 #define OFF_GROUND_NORMAL_DELAY_MS (3000u) // 进入 NORMAL 后延迟启用离地检测
 
 #define LQR_ANGLE_GUARD_DELAY_MS (500u)
+#define LQR_POSITION_EXIT (0.5f) // m，未叠加配平偏置的位移误差
+#define LQR_POSITION_ENTER (0.4f)
+#define LQR_POSITION_LIMIT (0.4f)
+#define LQR_TRIM_SPEED (0.1f) // m/s，左右轮均满足
+#define LQR_TRIM_DELAY_MS (300u)
+#define LQR_TRIM_KI (0.5f / 1000.0f) // 每周期的固定增益，不再乘 dt
+#define LQR_TRIM_LIMIT (0.5f) // m
 #define LQR_KALMAN_VEL_DELAY_MS (3000u) // E_NORMAL 进入后，允许切换 KF 速度的等待时间
 #define NORMAL_HEIGHT_MAX LEG_LEN_MAX
 #define NORMAL_HEIGHT_COMP_ANGLE (30.0f/180.0f*PI)
@@ -116,6 +123,25 @@
 #define SLIP_KF_R_ACC (1.0f)
 
 namespace chassis_config {
+// 输出轴 rad/s，要求 tanh(0.5 / a) > 0.9。
+inline constexpr float wheel_friction_a = 0.30f;
+static_assert(wheel_friction_a > 0.0f && wheel_friction_a < 0.33962327f);
+
+// 2026-12-17 架空实测。以 |ω| 减去首档速度为自变量，按常数项至五次项排列，输出 N·m。
+struct wheel_friction_curve {
+    float min_speed;
+    std::array<float, 6> coeff;
+};
+inline constexpr float wheel_friction_max_speed = 9.0f;
+inline constexpr wheel_friction_curve left_wheel_friction{
+    0.65f, {0.04021179046f, -0.005986428451f, 0.00576520437f,
+            -0.0016477111f, 0.0002020502599f, -9.015824128e-6f}
+};
+inline constexpr wheel_friction_curve right_wheel_friction{
+    0.45f, {0.04528705526f, -0.0005427840277f, 0.004369829329f,
+            -0.001363768541f, 0.0001710202992f, -7.610048412e-6f}
+};
+
 struct wheel_force_cog_sample {
     float leg_len, along, offset;
 };
