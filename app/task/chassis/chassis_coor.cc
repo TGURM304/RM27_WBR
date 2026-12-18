@@ -4,6 +4,7 @@
 
 #include "chassis_coor.h"
 #include "chassis_data_conifg.h"
+#include "alg/firc_feed.h"
 #include "bsp/time.h"
 #include "bsp/uart.h"
 #include <algorithm>
@@ -12,6 +13,18 @@
 using namespace Coordinator;
 
 namespace {
+constexpr firc_feed::params joint_friction{
+    .static_torque = 0.55f,
+    .static_activation = 0.10f,
+    .coulomb = 0.40864f,
+    .viscous = 0.011405f,
+    .dynamic_ratio = 0.95f,
+    .dynamic_activation = 0.10f,
+    .omega_low = 0.05f,
+    .omega_high = 0.35f,
+    .max_speed = 10.89f,
+};
+
 float wheel_friction_compensation(const Observer::motors& wheel, uint32_t now,
                                   const chassis_config::wheel_friction_curve& curve)
 {
@@ -26,6 +39,16 @@ float wheel_friction_compensation(const Observer::motors& wheel, uint32_t now,
     for (auto i = curve.coeff.size() - 1; i > 0; --i)
         torque = torque * delta + curve.coeff[i - 1];
     return std::tanh(omega / chassis_config::wheel_friction_a) * torque;
+}
+
+float jump_wheel_current(const Observer::motors& wheel, uint32_t now)
+{
+    if (wheel.timestamp == 0 || now - wheel.timestamp > WHEEL_FORCE_FEEDBACK_TIMEOUT_MS ||
+        !std::isfinite(wheel.angular_velocity)) return 0.0f;
+    const float rotor_speed = wheel.angular_velocity * WHEEL_REDUCTION;
+    const float current = std::clamp(-JUMP_ROTOR_SPEED_KP * rotor_speed,
+                                     -JUMP_WHEEL_CURRENT_LIMIT, JUMP_WHEEL_CURRENT_LIMIT);
+    return current * (WHEEL_MAX_RAW_CURRENT / WHEEL_MAX_CURRENT);
 }
 
 float wheel_mount_rate(const Observer::leg_data& leg, const Observer::joints& big_joint)
@@ -331,6 +354,32 @@ void chassis_coor::slip_norm()
     else if (slip.confidence <= SLIP_KF_CONFIDENCE_EXIT) slip.active = false;
 }
 
+bool chassis_coor::jump_length_window::update(uint32_t now, float left, float right)
+{
+    if (!std::isfinite(left) || !std::isfinite(right)) {
+        reset();
+        return false;
+    }
+    // 1 kHz 下含首尾共 101 个采样点，缺拍后重新累计。
+    if (count && now == last_ms) return false;
+    if (count && now - last_ms != 1u) reset();
+    last_ms = now;
+    lengths[index] = {left, right};
+    index = (index + 1) % lengths.size();
+    if (count < lengths.size()) ++count;
+    if (count < lengths.size()) return false;
+
+    sample low{left, right}, high{left, right};
+    for (const auto& value : lengths) {
+        low.left = std::min(low.left, value.left);
+        low.right = std::min(low.right, value.right);
+        high.left = std::max(high.left, value.left);
+        high.right = std::max(high.right, value.right);
+    }
+    return high.left <= low.left + JUMP_STABLE_LEN_RANGE &&
+           high.right <= low.right + JUMP_STABLE_LEN_RANGE;
+}
+
 void chassis_coor::chassis_command()
 {
     const auto mode = command_.mode;
@@ -419,6 +468,7 @@ void chassis_coor::chassis_command()
         restart_pending_ = next == E_ERROR;
         if (next == E_JUMP) {
             fsm_.jump_ = jump_phase::thrust;
+            jump_lengths_.reset();
             fsm_.off_ground_flag = false;
             off_ground_ticks_ = on_ground_ticks_ = 0;
         }
@@ -427,12 +477,21 @@ void chassis_coor::chassis_command()
     if (next == E_JUMP && fsm_.jump_ == jump_phase::thrust) {
         if (c.left_leg_state.current_len > JUMP_THRUST_END_LEN &&
             c.right_leg_state.current_len > JUMP_THRUST_END_LEN) {
-            fsm_.jump_ = jump_phase::flight;
+            fsm_.jump_ = jump_phase::takeoff;
             fsm_.off_ground_flag = true;
         }
     } else {
         off_ground_check(next);
         if (next == E_JUMP && !fsm_.off_ground_flag) fsm_.jump_ = jump_phase::landing;
+    }
+    if (next == E_JUMP && fsm_.jump_ == jump_phase::takeoff) {
+        const auto fresh = [now](const Observer::joints& joint) {
+            return joint.timestamp != 0 && now - joint.timestamp <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS;
+        };
+        if (!fresh(b.j1) || !fresh(b.j2) || !fresh(b.j3) || !fresh(b.j4))
+            jump_lengths_.reset();
+        else if (jump_lengths_.update(now, c.left_leg_state.current_len, c.right_leg_state.current_len))
+            fsm_.jump_ = jump_phase::flight;
     }
 
     if (next == E_STEP) {
@@ -651,8 +710,10 @@ void chassis_coor::chassis_controller()
         lqr_ctrl_->lqr_clc_fitted(command_.target_vel, command_.target_omega, lqr_state_,
                                  left_cmd_.current_len, right_cmd_.current_len, !thrusting, allow_trim);
         output_.lqr = lqr_ctrl_->get_output();
-        output_.lqr.T_w_l += wheel_friction_compensation(b.motor_left, now, chassis_config::left_wheel_friction);
-        output_.lqr.T_w_r += wheel_friction_compensation(b.motor_right, now, chassis_config::right_wheel_friction);
+        if constexpr (chassis_config::wheel_friction_enabled) {
+            output_.lqr.T_w_l += wheel_friction_compensation(b.motor_left, now, chassis_config::left_wheel_friction);
+            output_.lqr.T_w_r += wheel_friction_compensation(b.motor_right, now, chassis_config::right_wheel_friction);
+        }
     } else if (lqr_ctrl_) {
         lqr_ctrl_->lqr_disable();
     }
@@ -680,8 +741,9 @@ void chassis_coor::chassis_actuator()
 {
     const bool balancing = lqr_active();
     const bool active = driving_mode() || command_.mode == E_STAND;
+    const bool thrusting = jump_thrusting();
     float j1 = 0, j2 = 0, j3 = 0, j4 = 0;
-    if (jump_thrusting()) {
+    if (thrusting) {
         j1 = j4 = JUMP_THRUST_SMALL_TORQUE;
         j2 = j3 = JUMP_THRUST_BIG_TORQUE;
     } else if (active) {
@@ -704,21 +766,42 @@ void chassis_coor::chassis_actuator()
         j3 += left_big;
         j4 += left_small;
     }
-    const auto send_joint = [](motor::dm *joint, float torque, float dir) {
+    const auto& b = base_.get_data();
+    const uint32_t now = bsp_time_get_ms();
+    const bool compensate = active && !thrusting;
+    const auto send_joint = [now, compensate](motor::dm *joint, const Observer::joints& feedback,
+                                              float torque, float dir, float& model_torque) {
+        const bool fresh = feedback.timestamp != 0 && now - feedback.timestamp <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS
+            && std::isfinite(feedback.vel_);
+        const float omega = fresh ? feedback.vel_ : 0.0f;
+        if (!std::isfinite(torque)) {
+            joint->disable();
+            model_torque = 0.0f;
+            return std::pair{0.0f, omega};
+        }
         const float limit = std::min(JOINT_TORQUE_LIMIT, joint->get_param()->t_max);
-        const float sent = std::clamp(torque * dir, -limit, limit);
-        joint->control(0, 0, 0, 0, sent);
-        return sent * dir;
+        // 支撑力反解使用模型力矩，电机内部摩擦补偿只加到发送命令。
+        model_torque = std::clamp(torque, -limit, limit);
+        const auto *params = compensate && fresh && feedback.state == 1 ? &joint_friction : nullptr;
+        const float sent = firc_feed::torque_command(model_torque, omega, params, limit);
+        joint->control(0, 0, 0, 0, sent * dir);
+        return std::pair{sent - model_torque, omega};
     };
-    right_applied_torque_.first = send_joint(motors_.right_forward, j1, J1_dir);
-    right_applied_torque_.second = send_joint(motors_.right_back, j2, J2_dir);
-    left_applied_torque_.second = send_joint(motors_.left_back, j3, J3_dir);
-    left_applied_torque_.first = send_joint(motors_.left_forward, j4, J4_dir);
+    const auto [t1, w1] = send_joint(motors_.right_forward, b.j1, j1, J1_dir, right_applied_torque_.first);
+    const auto [t2, w2] = send_joint(motors_.right_back, b.j2, j2, J2_dir, right_applied_torque_.second);
+    const auto [t3, w3] = send_joint(motors_.left_back, b.j3, j3, J3_dir, left_applied_torque_.second);
+    const auto [t4, w4] = send_joint(motors_.left_forward, b.j4, j4, J4_dir, left_applied_torque_.first);
     // 轮轴力矩 N·m 转原始电流指令。
     constexpr float rotor_kt = WHEEL_ORIGINAL_TORQUE_CONSTANT / WHEEL_ORIGINAL_REDUCTION;
     constexpr float torque_to_current = WHEEL_MAX_RAW_CURRENT / (WHEEL_MAX_CURRENT * rotor_kt * WHEEL_REDUCTION);
-    motors_.left->update(balancing ? output_.lqr.T_w_l * LEFT_MOTOR_DIR * torque_to_current : 0.0f);
-    motors_.right->update(balancing ? output_.lqr.T_w_r * RIGHT_MOTOR_DIR * torque_to_current : 0.0f);
+    float left_current = balancing ? output_.lqr.T_w_l * torque_to_current : 0.0f;
+    float right_current = balancing ? output_.lqr.T_w_r * torque_to_current : 0.0f;
+    if (command_.mode == E_JUMP && fsm_.jump_ == jump_phase::flight) {
+        left_current = jump_wheel_current(b.motor_left, now);
+        right_current = jump_wheel_current(b.motor_right, now);
+    }
+    motors_.left->update(left_current * LEFT_MOTOR_DIR);
+    motors_.right->update(right_current * RIGHT_MOTOR_DIR);
     if (restart_pending_) {
         restart();
         restart_pending_ = false;
@@ -726,11 +809,8 @@ void chassis_coor::chassis_actuator()
 
     if (++leg_debug_ticks_ >= LEG_LEN_TD_DEBUG_DIV) {
         leg_debug_ticks_ = 0;
-        bsp_uart_printf_async(E_UART_1, "%.5f,%.5f,%.5f,%.5f,%.5f,%u,%u,%.5g,%.5g,%u\r\n",
-                              left_cmd_.current_len, left_cmd_.current_speed,
-                              static_cast<float>(fsm_.off_ground_flag),
-                              left_cmd_.target_len, right_cmd_.target_len,
-                              static_cast<unsigned>(command_.mode), static_cast<unsigned>(fsm_.jump_),
-                              wheel_support_force_.first, wheel_support_force_.second, off_ground_ticks_);
+        // J1～J4，每组为限幅后的补偿增量 (N·m)、输出轴角速度 (rad/s)。
+        bsp_uart_printf_async(E_UART_1, "%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\r\n",
+                              t1, w1, t2, w2, t3, w3, t4, w4);
     }
 }

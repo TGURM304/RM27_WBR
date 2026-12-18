@@ -14,6 +14,7 @@
 #include "leg_data_observer.h"
 #include "rc/dr16.h"
 #include "filter/window_filter.h"
+#include <array>
 using namespace Controller;
 using namespace Observer;
 
@@ -141,7 +142,15 @@ namespace Coordinator
         chassis_state lqr_state_{};
         leg_ctrl_data left_cmd_{}, right_cmd_{};
         chassis_output output_{};
-        enum class jump_phase { thrust, flight, landing };
+        enum class jump_phase { thrust, takeoff, flight, landing };
+        struct jump_length_window {
+            struct sample { float left, right; };
+            std::array<sample, JUMP_STABLE_WINDOW_MS + 1> lengths{};
+            uint32_t last_ms = 0;
+            unsigned count = 0, index = 0;
+            void reset() { count = index = 0; }
+            bool update(uint32_t now, float left, float right);
+        } jump_lengths_;
         struct chassis_fsm {
             jump_phase jump_ = jump_phase::thrust;
             struct slip_state {

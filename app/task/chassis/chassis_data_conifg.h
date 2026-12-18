@@ -68,7 +68,11 @@
 #define LEG_LEN_TD_MAX_SPEED (0.5f) // m/s
 #define LEG_LEN_TD_DEBUG_DIV (5u) // 串口输出间隔，tick
 #define JUMP_READY_LEG_LEN (0.14f) // m
-#define JUMP_THRUST_END_LEN (0.35f) // m，双腿均严格超过时结束蹬伸
+#define JUMP_THRUST_END_LEN (0.30f) // m，双腿均严格超过时结束蹬伸
+#define JUMP_STABLE_WINDOW_MS (100u)
+#define JUMP_STABLE_LEN_RANGE (0.020f) // m，窗口内每条腿允许的最大极差
+#define JUMP_ROTOR_SPEED_KP (0.005f) // A/(rad/s)，转子零速环
+#define JUMP_WHEEL_CURRENT_LIMIT (1.0f) // A，单轮
 #define JUMP_LANDING_LEG_LEN (0.18f) // m
 #define JUMP_THRUST_SMALL_TORQUE (30.0f) // N·m，模型关节方向
 #define JUMP_THRUST_BIG_TORQUE (-30.0f) // N·m，模型关节方向
@@ -123,6 +127,8 @@
 #define SLIP_KF_R_ACC (1.0f)
 
 namespace chassis_config {
+inline constexpr bool position_trim_enabled = false;
+inline constexpr bool wheel_friction_enabled = true;
 // 输出轴 rad/s，要求 tanh(0.5 / a) > 0.9。
 inline constexpr float wheel_friction_a = 0.30f;
 static_assert(wheel_friction_a > 0.0f && wheel_friction_a < 0.33962327f);

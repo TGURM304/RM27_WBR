@@ -62,18 +62,21 @@ void ChassisLQR::lqr_feedback_clc(float target_vel, float target_omega, const ch
 
     const float tracking = position_enabled
         ? std::clamp(position_error, -LQR_POSITION_LIMIT, LQR_POSITION_LIMIT) : 0.0f;
-    constexpr unsigned delay_ticks = LQR_TRIM_DELAY_MS * WHEEL_CHASSIS_HZ / 1000u;
-    if (!allow_trim || !position_enabled || !std::isfinite(tracking) || !std::isfinite(velocity_error)) {
-        trim_ticks_ = 0;
-    } else if (trim_ticks_ < delay_ticks) {
-        ++trim_ticks_;
-    } else {
-        position_trim_ = std::clamp(position_trim_ + LQR_TRIM_KI * tracking,
-                                    -LQR_TRIM_LIMIT, LQR_TRIM_LIMIT);
+    // 腿长对应的实测偏置始终生效，积分开关只控制自适应配平。
+    float position_forward = -feed_dis;
+    if constexpr (chassis_config::position_trim_enabled) {
+        constexpr unsigned delay_ticks = LQR_TRIM_DELAY_MS * WHEEL_CHASSIS_HZ / 1000u;
+        if (!allow_trim || !position_enabled || !std::isfinite(tracking) || !std::isfinite(velocity_error)) {
+            trim_ticks_ = 0;
+        } else if (trim_ticks_ < delay_ticks) {
+            ++trim_ticks_;
+        } else {
+            position_trim_ = std::clamp(position_trim_ + LQR_TRIM_KI * tracking,
+                                        -LQR_TRIM_LIMIT, LQR_TRIM_LIMIT);
+        }
+        position_forward += position_trim_;
     }
 
-    // tracking 已含目标位移。位置反馈关闭时，实测与自适应偏置仍参与配平。
-    const float position_forward = -feed_dis + position_trim_;
     const float error[10] = {
         tracking + position_forward,
         target_pos.dot_x - current_pos.dot_x,
