@@ -5,6 +5,7 @@
 #include "chassis_coor.h"
 #include "chassis_data_conifg.h"
 #include "alg/firc_feed.h"
+#include "alg/gas_spring.h"
 #include "bsp/time.h"
 #include "bsp/uart.h"
 #include <algorithm>
@@ -279,7 +280,15 @@ void chassis_coor::support_observer(const processed_data& c)
         d.leg_theta_dot = theta_dot;
     }
     support_ready_ = true;
-    wheel_support_force_ = wheel_support(support_data_[0], support_data_[1]);
+    jump_landing_force_ = wheel_support(support_data_[0], support_data_[1]);
+    // 由虚拟腿长反求膝内角。气弹簧伸腿为正，与电机反向补偿力符号相反。
+    const auto spring_support = [](const support_clc_data& d) {
+        constexpr float a = LEG_LEN_AG, b = LEG_LEN_GW;
+        const float cos_knee = (a * a + b * b - d.leg_len * d.leg_len) / (2.0f * a * b);
+        return gas_spring::force(acosf(std::clamp(cos_knee, -1.0f, 1.0f))) * cosf(d.leg_theta);
+    };
+    wheel_support_force_ = {jump_landing_force_.first + spring_support(support_data_[0]),
+                            jump_landing_force_.second + spring_support(support_data_[1])};
 }
 
 std::pair<float,float> chassis_coor::wheel_support(const support_clc_data& left, const support_clc_data& right)
@@ -439,11 +448,13 @@ void chassis_coor::chassis_command()
                            (requested_mode != E_STEP || (mode == E_STAND && !step_getup_))) {
                     next = E_REST;
                 } else if (mode == E_STAND) {
-                    const bool ready =
-                        c.left_leg_state.current_len >= STAND_LEN_MIN - 0.4 && c.left_leg_state.current_len <= STAND_LEN_MAX &&
-                        c.right_leg_state.current_len >= STAND_LEN_MIN - 0.4 && c.right_leg_state.current_len <= STAND_LEN_MAX &&
-                        fabsf(left_angle) <= STAND_LEG_RAD_TOL && fabsf(right_angle) <= STAND_LEG_RAD_TOL;
-                    if (ready) next = E_NORMAL;
+                    const bool left_ready = fabsf(left_angle) <= STAND_LEG_RAD_TOL;
+                    const bool right_ready = fabsf(right_angle) <= STAND_LEG_RAD_TOL;
+                    if (!stand_right_started_) {
+                        stand_right_started_ = left_ready;
+                    } else if (left_ready && right_ready) {
+                        next = E_NORMAL;
+                    }
                 } else if (mode == E_NORMAL && step_request) {
                     next = E_STEP;
                 } else if (mode == E_STEP && step_phase_ == step_phase::retract &&
@@ -460,7 +471,18 @@ void chassis_coor::chassis_command()
         }
     }
 
+    const auto fresh = [now](const Observer::joints& joint) {
+        return joint.timestamp != 0 && now - joint.timestamp <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS;
+    };
+    if ((mode == E_STAND || next == E_STAND) && next != E_ERROR) {
+        if (!fresh(b.j1) || !fresh(b.j2) || !fresh(b.j3) || !fresh(b.j4))
+            next = E_ERROR;
+        else if (remote.timestamp == 0 || now - remote.timestamp >= 100u)
+            next = mode == E_ERROR ? E_ERROR : E_REST;
+    }
+
     if (next != mode) {
+        if (next == E_STAND) stand_right_started_ = false;
         if (mode == E_STAND && next == E_NORMAL) normal_start_ms_ = now;
         state_entry_ = !(mode == E_STEP && next == E_NORMAL);
         step_getup_ = mode == E_STEP && next == E_STAND;
@@ -485,9 +507,6 @@ void chassis_coor::chassis_command()
         if (next == E_JUMP && !fsm_.off_ground_flag) fsm_.jump_ = jump_phase::landing;
     }
     if (next == E_JUMP && fsm_.jump_ == jump_phase::takeoff) {
-        const auto fresh = [now](const Observer::joints& joint) {
-            return joint.timestamp != 0 && now - joint.timestamp <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS;
-        };
         if (!fresh(b.j1) || !fresh(b.j2) || !fresh(b.j3) || !fresh(b.j4))
             jump_lengths_.reset();
         else if (jump_lengths_.update(now, c.left_leg_state.current_len, c.right_leg_state.current_len))
@@ -521,14 +540,17 @@ void chassis_coor::chassis_command()
 
 void chassis_coor::off_ground_check(ctrl_enum mode)
 {
-    const bool driving_ready = (mode == E_NORMAL || mode == E_STEP) &&
+    const bool driving_ready = OFF_GROUND_DETECTION_ENABLED && (mode == E_NORMAL || mode == E_STEP) &&
         static_cast<uint32_t>(bsp_time_get_ms() - normal_start_ms_) >= OFF_GROUND_NORMAL_DELAY_MS;
-    if (mode != E_JUMP && !driving_ready) {
+    // 主动跳跃由蹬伸腿长触发腾空，关闭自动离地检测后仍需确认着地。
+    const bool check_jump = mode == E_JUMP && (OFF_GROUND_DETECTION_ENABLED || fsm_.off_ground_flag);
+    if (!check_jump && !driving_ready) {
         fsm_.off_ground_flag = false;
         off_ground_ticks_ = on_ground_ticks_ = 0;
         return;
     }
-    const auto [left_force, right_force] = wheel_support_force_;
+    const auto [left_force, right_force] = mode == E_JUMP && fsm_.off_ground_flag
+        ? jump_landing_force_ : wheel_support_force_;
     if (!fsm_.off_ground_flag) {
         const float total_force = left_force + right_force;
         if (std::isfinite(total_force) && total_force < OFF_GROUND_FORCE_THRESHOLD)
@@ -590,6 +612,11 @@ void chassis_coor::chassis_scheduler()
 
 void chassis_coor::getup()
 {
+    if (state_entry_) {
+        // 跳跃或上台阶转入起身时，丢弃前一模式的积分和腿长轨迹。
+        left_leg_ctrl_->leg_disable();
+        right_leg_ctrl_->leg_disable();
+    }
     left_cmd_.target_len = right_cmd_.target_len = STAND_LEG_LEN;
     left_cmd_.rad_error = wrap_angle(STAND_LEG_RAD - left_cmd_.current_rad);
     right_cmd_.rad_error = wrap_angle(STAND_LEG_RAD - right_cmd_.current_rad);
@@ -637,6 +664,7 @@ void chassis_coor::rest()
         support_theta_acc_[i].clear();
     }
     wheel_support_force_ = {};
+    jump_landing_force_ = {};
     left_leg_observer_->leg_clear();
     if (right_leg_observer_ != left_leg_observer_) right_leg_observer_->leg_clear();
     target_height_ = NORMAL_INIT_HEIGHT;
@@ -722,8 +750,6 @@ void chassis_coor::chassis_controller()
         right_leg_ctrl_->leg_disable();
         return;
     }
-    left_leg_ctrl_->leg_enable();
-    right_leg_ctrl_->leg_enable();
     const bool jump_airborne = command_.mode == E_JUMP && fsm_.off_ground_flag;
     if (driving && !jump_airborne) {
         constexpr float support_force_y = CAR_WEIGHT / 2.0f * 9.8f;
@@ -731,10 +757,32 @@ void chassis_coor::chassis_controller()
         right_cmd_.forward_force_L = support_force_y * sinf(right_cmd_.current_rad);
     }
     const bool control_leg_angle = !balancing;
+    left_leg_ctrl_->leg_enable();
     left_leg_ctrl_->leg_ctrl_clc(left_cmd_, true, control_leg_angle);
-    right_leg_ctrl_->leg_ctrl_clc(right_cmd_, true, control_leg_angle);
     output_.left_leg = left_leg_ctrl_->get_output();
-    output_.right_leg = right_leg_ctrl_->get_output();
+    if (!right_leg_waiting()) {
+        right_leg_ctrl_->leg_enable();
+        right_leg_ctrl_->leg_ctrl_clc(right_cmd_, true, control_leg_angle);
+        output_.right_leg = right_leg_ctrl_->get_output();
+    }
+
+    if (command_.mode == E_STAND) {
+        const auto compensate = [](const leg_ctrl_data& cmd, out_put_tor& out) {
+            const auto [small, big] = gas_spring::compensation(cmd.small_rad, cmd.big_rad);
+            if (!std::isfinite(small) || !std::isfinite(big)) return false;
+            out.forward_poly_small += small;
+            out.forward_poly_big += big;
+            return true;
+        };
+        if (!compensate(left_cmd_, output_.left_leg) ||
+            (stand_right_started_ && !compensate(right_cmd_, output_.right_leg))) {
+            output_ = {};
+            command_ = {.mode = E_ERROR};
+            state_entry_ = true;
+            left_leg_ctrl_->leg_disable();
+            right_leg_ctrl_->leg_disable();
+        }
+    }
 }
 
 void chassis_coor::chassis_actuator()
@@ -769,7 +817,9 @@ void chassis_coor::chassis_actuator()
     const auto& b = base_.get_data();
     const uint32_t now = bsp_time_get_ms();
     const bool compensate = active && !thrusting;
-    const auto send_joint = [now, compensate](motor::dm *joint, const Observer::joints& feedback,
+    // 等待中的右腿可能被气弹簧带动，零目标力矩时也必须关掉速度摩擦补偿。
+    const bool compensate_right = compensate && !right_leg_waiting();
+    const auto send_joint = [now](motor::dm *joint, const Observer::joints& feedback, bool friction,
                                               float torque, float dir, float& model_torque) {
         const bool fresh = feedback.timestamp != 0 && now - feedback.timestamp <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS
             && std::isfinite(feedback.vel_);
@@ -782,15 +832,15 @@ void chassis_coor::chassis_actuator()
         const float limit = std::min(JOINT_TORQUE_LIMIT, joint->get_param()->t_max);
         // 支撑力反解使用模型力矩，电机内部摩擦补偿只加到发送命令。
         model_torque = std::clamp(torque, -limit, limit);
-        const auto *params = compensate && fresh && feedback.state == 1 ? &joint_friction : nullptr;
+        const auto *params = friction && fresh && feedback.state == 1 ? &joint_friction : nullptr;
         const float sent = firc_feed::torque_command(model_torque, omega, params, limit);
         joint->control(0, 0, 0, 0, sent * dir);
         return std::pair{sent - model_torque, omega};
     };
-    const auto [t1, w1] = send_joint(motors_.right_forward, b.j1, j1, J1_dir, right_applied_torque_.first);
-    const auto [t2, w2] = send_joint(motors_.right_back, b.j2, j2, J2_dir, right_applied_torque_.second);
-    const auto [t3, w3] = send_joint(motors_.left_back, b.j3, j3, J3_dir, left_applied_torque_.second);
-    const auto [t4, w4] = send_joint(motors_.left_forward, b.j4, j4, J4_dir, left_applied_torque_.first);
+    const auto [t1, w1] = send_joint(motors_.right_forward, b.j1, compensate_right, j1, J1_dir, right_applied_torque_.first);
+    const auto [t2, w2] = send_joint(motors_.right_back, b.j2, compensate_right, j2, J2_dir, right_applied_torque_.second);
+    const auto [t3, w3] = send_joint(motors_.left_back, b.j3, compensate, j3, J3_dir, left_applied_torque_.second);
+    const auto [t4, w4] = send_joint(motors_.left_forward, b.j4, compensate, j4, J4_dir, left_applied_torque_.first);
     // 轮轴力矩 N·m 转原始电流指令。
     constexpr float rotor_kt = WHEEL_ORIGINAL_TORQUE_CONSTANT / WHEEL_ORIGINAL_REDUCTION;
     constexpr float torque_to_current = WHEEL_MAX_RAW_CURRENT / (WHEEL_MAX_CURRENT * rotor_kt * WHEEL_REDUCTION);

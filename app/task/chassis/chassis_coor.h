@@ -82,11 +82,14 @@ namespace Coordinator
         [[nodiscard]] chassis_command_data get_command() const { return command_; }
         // 左侧地面高度减右侧，m。双轮着地时有效。
         [[nodiscard]] float get_step_height_diff() const { return chassis_.get_data().step_height_diff; }
-        // 左右轮支持力，N，向上为正；几何死点无法反解时为 NaN。
+        // 左右轮支持力，含气弹簧贡献，N，向上为正；几何死点无法反解时为 NaN。
         [[nodiscard]] std::pair<float,float> get_wheel_support() const { return wheel_support_force_; }
     //不同状态机的控制函数
     private:
         void getup();//收腿到配置最短长度并将腿调整到机体系竖直
+        [[nodiscard]] bool right_leg_waiting() const {
+            return command_.mode == E_STAND && !stand_right_started_;
+        }
         void base_chassis_ctrl();//基础的底盘控制，腿长+移动
         void jump_ready();
         void jump_task();
@@ -128,6 +131,7 @@ namespace Coordinator
         Base_data_observer *base_data_observer_;
         comp_ptr motors_;
         bool state_entry_ = true, restart_pending_ = false;
+        bool stand_right_started_ = false;
         unsigned leg_debug_ticks_ = 0;
         enum class step_phase { approach, swing_back, retract };
         step_phase step_phase_ = step_phase::approach;
@@ -176,6 +180,7 @@ namespace Coordinator
         filter::moving_average_filter<SUPPORT_ACCEL_AVERAGE_SAMPLES> support_len_acc_[2]{}, support_theta_acc_[2]{};
         bool support_ready_ = false;
         std::pair<float,float> left_applied_torque_{}, right_applied_torque_{}; // 上一帧限幅后的模型扭矩，小腿/大腿
+        std::pair<float,float> jump_landing_force_{}; // 跳跃着地沿用未叠加气弹簧的支持力估计，N
         std::pair<float,float> wheel_support_force_{};
         struct wheel_force_history {
             float last_omega = 0.0f;

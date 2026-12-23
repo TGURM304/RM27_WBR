@@ -87,13 +87,14 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
 )
 
 
+set(OPENOCD_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/daplink.cfg" CACHE FILEPATH "OpenOCD probe and target configuration")
+
 add_custom_target(flash_and_verify
     COMMAND openocd
-        -f ${CMAKE_CURRENT_LIST_DIR}/stlink.cfg
-        -c "init"
-        -c "reset halt"
-        -c "program $<TARGET_FILE:${CMAKE_PROJECT_NAME}> verify reset exit"
+        -f "${OPENOCD_CONFIG}"
+        -c "program {$<TARGET_FILE:${CMAKE_PROJECT_NAME}>} verify reset exit"
     DEPENDS ${CMAKE_PROJECT_NAME}
-    COMMENT "Flashing and verifying the firmware via OpenOCD"
+    COMMENT "Flashing and verifying firmware via ${OPENOCD_CONFIG}"
     USES_TERMINAL
+    VERBATIM
 )

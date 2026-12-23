@@ -88,9 +88,8 @@
 #define STAND_LEG_LEN LEG_LEN_MIN
 #define NORMAL_INIT_HEIGHT (0.18f)
 #define STAND_LEG_RAD (PI / 2.0f)
-#define STAND_LEN_MIN (STAND_LEG_LEN - 0.015f)
-#define STAND_LEN_MAX (STAND_LEG_LEN + 0.005f)
 #define STAND_LEG_RAD_TOL (15.0f/180.0f*PI)
+#define OFF_GROUND_DETECTION_ENABLED 0 // 0 关闭低支持力触发的离地切换，保留主动跳跃的起落流程
 #define OFF_GROUND_FORCE_THRESHOLD (100.0f) // N，双侧支持力之和严格低于时计数
 #define ON_GROUND_FORCE_THRESHOLD (60.0f) // N，双侧严格高于时计数
 #define GROUND_CONFIRM_TICKS (15u)
