@@ -42,6 +42,16 @@ float wheel_friction_compensation(const Observer::motors& wheel, uint32_t now,
     return std::tanh(omega / chassis_config::wheel_friction_a) * torque;
 }
 
+// 腿摆角相对机体竖直，rad。重力前馈在两个边界处斜率均为零。
+float gravity_gain(float leg_rad)
+{
+    static_assert(LEG_GRAVITY_FULL_ANGLE < LEG_GRAVITY_ZERO_ANGLE);
+    const float angle = fabsf(leg_rad - PI / 2.0f);
+    const float u = std::clamp((LEG_GRAVITY_ZERO_ANGLE - angle) /
+                               (LEG_GRAVITY_ZERO_ANGLE - LEG_GRAVITY_FULL_ANGLE), 0.0f, 1.0f);
+    return u * u * (3.0f - 2.0f * u);
+}
+
 float jump_wheel_current(const Observer::motors& wheel, uint32_t now)
 {
     if (wheel.timestamp == 0 || now - wheel.timestamp > WHEEL_FORCE_FEEDBACK_TIMEOUT_MS ||
@@ -280,35 +290,37 @@ void chassis_coor::support_observer(const processed_data& c)
         d.leg_theta_dot = theta_dot;
     }
     support_ready_ = true;
-    jump_landing_force_ = wheel_support(support_data_[0], support_data_[1]);
-    // 由虚拟腿长反求膝内角。气弹簧伸腿为正，与电机反向补偿力符号相反。
-    const auto spring_support = [](const support_clc_data& d) {
+    // 由实测腿长反求膝内角。支撑力估算取竖直分量，控制前馈抵消完整轴向力。
+    const auto spring_force = [](gas_spring::side leg, float len) {
         constexpr float a = LEG_LEN_AG, b = LEG_LEN_GW;
-        const float cos_knee = (a * a + b * b - d.leg_len * d.leg_len) / (2.0f * a * b);
-        return gas_spring::force(acosf(std::clamp(cos_knee, -1.0f, 1.0f))) * cosf(d.leg_theta);
+        const float cos_knee = (a * a + b * b - len * len) / (2.0f * a * b);
+        const float beta = acosf(std::clamp(cos_knee, -1.0f, 1.0f));
+        return gas_spring::force(leg, beta);
     };
-    wheel_support_force_ = {jump_landing_force_.first + spring_support(support_data_[0]),
-                            jump_landing_force_.second + spring_support(support_data_[1])};
+    spring_force_ = {spring_force(gas_spring::side::left, support_data_[0].leg_len),
+                     spring_force(gas_spring::side::right, support_data_[1].leg_len)};
+    wheel_support_force_ = wheel_support(support_data_[0], support_data_[1]);
 }
 
 std::pair<float,float> chassis_coor::wheel_support(const support_clc_data& left, const support_clc_data& right)
 {
     const auto& b = base_.get_data();
     const auto calculate = [](const support_clc_data& d, std::pair<float,float> torque,
-                              float small, float big) {
+                              float small, float big, float spring_force) {
         if (d.leg_len <= 0.0f) return NAN;
-        const auto [moment, force] = vmc_pol_inverse(small, big, torque.first, torque.second);
+        const auto [moment, motor_force] = vmc_pol_inverse(small, big, torque.first, torque.second);
+        // 电机力包含已下发的补偿项。叠加弹簧模型推力（伸腿为正，N）后再投影到竖直方向。
+        const float leg_force = motor_force + spring_force;
         const float s = sinf(d.leg_theta), c = cosf(d.leg_theta);
-        // 总关节扭矩已包含直角前馈，不再单独叠加 Y 推力。
-        const float p = force * c - moment * s / d.leg_len;
+        const float vertical_force = leg_force * c - moment * s / d.leg_len;
         const float wheel_acc = d.acc_z - d.leg_len_dot2 * c
             + 2.0f * d.leg_len_dot * d.leg_theta_dot * s
             + d.leg_len * d.leg_theta_dot2 * s
             + d.leg_len * d.leg_theta_dot * d.leg_theta_dot * c;
-        return p + WHEEL_MASS * (SUPPORT_GRAVITY + wheel_acc);
+        return vertical_force + WHEEL_MASS * (SUPPORT_GRAVITY + wheel_acc);
     };
-    return {calculate(left, left_applied_torque_, b.j4.pos_, b.j3.pos_),
-            calculate(right, right_applied_torque_, b.j1.pos_, b.j2.pos_)};
+    return {calculate(left, left_applied_torque_, b.j4.pos_, b.j3.pos_, spring_force_.first),
+            calculate(right, right_applied_torque_, b.j1.pos_, b.j2.pos_, spring_force_.second)};
 }
 
 void chassis_coor::body_omega_clc(const processed_data& c)
@@ -549,8 +561,8 @@ void chassis_coor::off_ground_check(ctrl_enum mode)
         off_ground_ticks_ = on_ground_ticks_ = 0;
         return;
     }
-    const auto [left_force, right_force] = mode == E_JUMP && fsm_.off_ground_flag
-        ? jump_landing_force_ : wheel_support_force_;
+    // 腾空时电机也反向抵消弹簧，着地判断应计入弹簧的竖直分量。
+    const auto [left_force, right_force] = wheel_support_force_;
     if (!fsm_.off_ground_flag) {
         const float total_force = left_force + right_force;
         if (std::isfinite(total_force) && total_force < OFF_GROUND_FORCE_THRESHOLD)
@@ -663,8 +675,8 @@ void chassis_coor::rest()
         support_len_acc_[i].clear();
         support_theta_acc_[i].clear();
     }
+    spring_force_ = {};
     wheel_support_force_ = {};
-    jump_landing_force_ = {};
     left_leg_observer_->leg_clear();
     if (right_leg_observer_ != left_leg_observer_) right_leg_observer_->leg_clear();
     target_height_ = NORMAL_INIT_HEIGHT;
@@ -750,38 +762,42 @@ void chassis_coor::chassis_controller()
         right_leg_ctrl_->leg_disable();
         return;
     }
-    const bool jump_airborne = command_.mode == E_JUMP && fsm_.off_ground_flag;
-    if (driving && !jump_airborne) {
-        constexpr float support_force_y = CAR_WEIGHT / 2.0f * 9.8f;
-        left_cmd_.forward_force_L = support_force_y * sinf(left_cmd_.current_rad);
-        right_cmd_.forward_force_L = support_force_y * sinf(right_cmd_.current_rad);
+
+    const bool right_active = !right_leg_waiting();
+    if (!std::isfinite(spring_force_.first) || (right_active && !std::isfinite(spring_force_.second)) ||
+        (balancing && !std::isfinite(lqr_state_.theta))) {
+        output_ = {};
+        command_ = {.mode = E_ERROR};
+        state_entry_ = true;
+        left_leg_ctrl_->leg_disable();
+        right_leg_ctrl_->leg_disable();
+        return;
     }
+
+    // 承重阶段，世界竖直向下的推力投影到腿平面（X 向前、Y 向下）。
+    if (balancing) {
+        constexpr float support_force = CAR_WEIGHT / 2.0f * 9.8f;
+        const float fx = support_force * sinf(lqr_state_.theta);
+        const float fy = support_force * cosf(lqr_state_.theta);
+        const float left_gain = gravity_gain(left_cmd_.current_rad);
+        const float right_gain = gravity_gain(right_cmd_.current_rad);
+        left_cmd_.forward_x = left_gain * fx;
+        left_cmd_.forward_y = left_gain * fy;
+        right_cmd_.forward_x = right_gain * fx;
+        right_cmd_.forward_y = right_gain * fy;
+    }
+    // 弹簧沿虚拟腿伸展，反向补偿不随重力前馈衰减，也不引入摆动力矩。
+    left_cmd_.forward_force_L = -spring_force_.first;
+    if (right_active) right_cmd_.forward_force_L = -spring_force_.second;
+
     const bool control_leg_angle = !balancing;
     left_leg_ctrl_->leg_enable();
     left_leg_ctrl_->leg_ctrl_clc(left_cmd_, true, control_leg_angle);
     output_.left_leg = left_leg_ctrl_->get_output();
-    if (!right_leg_waiting()) {
+    if (right_active) {
         right_leg_ctrl_->leg_enable();
         right_leg_ctrl_->leg_ctrl_clc(right_cmd_, true, control_leg_angle);
         output_.right_leg = right_leg_ctrl_->get_output();
-    }
-
-    if (command_.mode == E_STAND) {
-        const auto compensate = [](const leg_ctrl_data& cmd, out_put_tor& out) {
-            const auto [small, big] = gas_spring::compensation(cmd.small_rad, cmd.big_rad);
-            if (!std::isfinite(small) || !std::isfinite(big)) return false;
-            out.forward_poly_small += small;
-            out.forward_poly_big += big;
-            return true;
-        };
-        if (!compensate(left_cmd_, output_.left_leg) ||
-            (stand_right_started_ && !compensate(right_cmd_, output_.right_leg))) {
-            output_ = {};
-            command_ = {.mode = E_ERROR};
-            state_entry_ = true;
-            left_leg_ctrl_->leg_disable();
-            right_leg_ctrl_->leg_disable();
-        }
     }
 }
 

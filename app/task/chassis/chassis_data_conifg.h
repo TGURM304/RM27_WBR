@@ -50,6 +50,8 @@
 
 #define WHEEL_CHASSIS_HZ (1000)
 #define CAR_WEIGHT 20.0f
+#define LEG_GRAVITY_FULL_ANGLE (30.0f / 180.0f * PI) // 相对机体竖直的摆角绝对值，rad
+#define LEG_GRAVITY_ZERO_ANGLE (45.0f / 180.0f * PI)
 
 #define LEG_LEN_AB 0.0945f
 #define LEG_LEN_AD LEG_LEN_AB
@@ -89,7 +91,7 @@
 #define NORMAL_INIT_HEIGHT (0.18f)
 #define STAND_LEG_RAD (PI / 2.0f)
 #define STAND_LEG_RAD_TOL (15.0f/180.0f*PI)
-#define OFF_GROUND_DETECTION_ENABLED 0 // 0 关闭低支持力触发的离地切换，保留主动跳跃的起落流程
+#define OFF_GROUND_DETECTION_ENABLED 1 // 自动离地检测，使用电机与气弹簧共同产生的支撑力
 #define OFF_GROUND_FORCE_THRESHOLD (100.0f) // N，双侧支持力之和严格低于时计数
 #define ON_GROUND_FORCE_THRESHOLD (60.0f) // N，双侧严格高于时计数
 #define GROUND_CONFIRM_TICKS (15u)

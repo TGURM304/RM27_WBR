@@ -180,7 +180,7 @@ namespace Coordinator
         filter::moving_average_filter<SUPPORT_ACCEL_AVERAGE_SAMPLES> support_len_acc_[2]{}, support_theta_acc_[2]{};
         bool support_ready_ = false;
         std::pair<float,float> left_applied_torque_{}, right_applied_torque_{}; // 上一帧限幅后的模型扭矩，小腿/大腿
-        std::pair<float,float> jump_landing_force_{}; // 跳跃着地沿用未叠加气弹簧的支持力估计，N
+        std::pair<float,float> spring_force_{}; // 本周期左右腿气弹簧沿虚拟腿的推力，伸腿为正，N
         std::pair<float,float> wheel_support_force_{};
         struct wheel_force_history {
             float last_omega = 0.0f;
