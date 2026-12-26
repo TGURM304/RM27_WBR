@@ -63,9 +63,7 @@ extern "C" [[noreturn]] void app_entrance(void *args) {
         ));
 
     for (;;) {
-        if (hw_failed == 0) {
-            bsp_led_set_hsv(static_cast<float>(bsp_time_get_ms() % 3000) / 3000.0f, 1.0f, 0.3f);
-        }
+        // 测试期间由底盘任务指示采样状态。
         bsp_iwdg_refresh();
         os::task::sleep(5);
     }

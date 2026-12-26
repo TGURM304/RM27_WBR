@@ -1,5 +1,21 @@
 # RM27_WBR
 
+> [!IMPORTANT]
+> **`test` 分支仅用于气弹簧采样数据和采样代码留档，长期不再维护或处理问题。**
+> 本版固件运行单腿采样流程，正常起身和平衡控制已停用。日常开发请使用 `main`。
+
+## 2026-12-26 气弹簧采样归档
+
+四组实验分别为左腿自由接地、左腿固定摆角、右腿自由接地和右腿固定摆角。每组完成三轮伸收，共得到 316 个有效配对。
+
+- [采样固件](app/task/chassis/gas_spring_test.cc) 和 [测试参数](app/task/chassis/gas_spring_test.h) 由 [底盘任务](app/task/chassis/chassis_task.cc) 调用。
+- [采样操作说明](tools/gas_spring/README.md) 包含 Python 环境、串口采集、导出和故障提示。[工具目录](tools/gas_spring/) 还包含仿真与自动测试。
+- [采样数据](gas_20261226_141136/) 保留原始 `capture.bin`、CSV、Excel 和图表。原始二进制文件的 SHA-256 为 `284ec83aea32ce1aabc67f4ec75066b203bafca9169afed07d9b1e2f7fe3ff84`。
+- [分析说明](gas_20261226_141136/analysis/分析说明.md) 记录拟合、第三轮验证和丢帧复核。主拟合仅使用原始有效帧，`sensitivity_only.bin` 仅供丢帧影响对照。
+- [左右腿八图总览](gas_20261226_141136/analysis/推力散点与拟合/总览.png) 可在分析目录运行 [plot_eight.py](gas_20261226_141136/analysis/plot_eight.py) 重新生成。
+
+## 原项目说明
+
 二自由度腿部轮腿机器人项目。当前正在建立电机与 IMU 反馈到模型零点、方向和物理单位之间的映射。
 
 - [项目背景、数据约定与开发约束](app/task/chassis/PROJECT.md)
