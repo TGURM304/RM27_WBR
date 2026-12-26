@@ -494,10 +494,11 @@ void chassis_coor::chassis_command()
     }
 
     if (next != mode) {
-        if (next == E_STAND) stand_right_started_ = false;
         if (mode == E_STAND && next == E_NORMAL) normal_start_ms_ = now;
         state_entry_ = !(mode == E_STEP && next == E_NORMAL);
         step_getup_ = mode == E_STEP && next == E_STAND;
+        // 台阶起身时双腿已在收腿，保持右腿控制和弹簧补偿。普通起身仍先左后右。
+        if (next == E_STAND) stand_right_started_ = step_getup_;
         step_phase_ = step_phase::approach;
         restart_pending_ = next == E_ERROR;
         if (next == E_JUMP) {
@@ -529,9 +530,12 @@ void chassis_coor::chassis_command()
         if (step_phase_ == step_phase::approach) {
             leg_force_estimate();
             if (wheel_external_force_[0] > STEP_RESISTANCE_THRESHOLD ||
-                wheel_external_force_[1] > STEP_RESISTANCE_THRESHOLD)
+                wheel_external_force_[1] > STEP_RESISTANCE_THRESHOLD) {
                 step_phase_ = step_phase::swing_back;
+                state_entry_ = true;
+            }
         }
+        // 两腿后摆到位后才允许按腿长进入起身，收腿从检测到台阶时就开始。
         if (step_phase_ == step_phase::swing_back &&
             fabsf(wrap_angle(STEP_REAR_ANGLE - c.left_leg_state.current_rad)) <= STEP_REAR_ANGLE_TOL &&
             fabsf(wrap_angle(STEP_REAR_ANGLE - c.right_leg_state.current_rad)) <= STEP_REAR_ANGLE_TOL)
@@ -625,11 +629,16 @@ void chassis_coor::chassis_scheduler()
 void chassis_coor::getup()
 {
     if (state_entry_) {
-        // 跳跃或上台阶转入起身时，丢弃前一模式的积分和腿长轨迹。
-        left_leg_ctrl_->leg_disable();
-        right_leg_ctrl_->leg_disable();
+        if (step_getup_) {
+            // 台阶后只清 PID，保留双腿的收腿轨迹，避免速度参考归零产生向外的制动力。
+            left_leg_ctrl_->leg_clear();
+            right_leg_ctrl_->leg_clear();
+        } else {
+            left_leg_ctrl_->leg_disable();
+            right_leg_ctrl_->leg_disable();
+        }
     }
-    left_cmd_.target_len = right_cmd_.target_len = STAND_LEG_LEN;
+    left_cmd_.target_len = right_cmd_.target_len = step_getup_ ? STEP_RETRACT_LEG_LEN : STAND_LEG_LEN;
     left_cmd_.rad_error = wrap_angle(STAND_LEG_RAD - left_cmd_.current_rad);
     right_cmd_.rad_error = wrap_angle(STAND_LEG_RAD - right_cmd_.current_rad);
 }
@@ -705,14 +714,18 @@ void chassis_coor::jump_task()
 void chassis_coor::step_up()
 {
     const bool recovering = step_recovering();
+    if (recovering && state_entry_) {
+        // 清掉接近阶段的伸腿轨迹，本周期从两侧实测腿长重新规划收腿。
+        left_leg_ctrl_->leg_disable();
+        right_leg_ctrl_->leg_disable();
+    }
     if (recovering || fsm_.off_ground_flag) {
         const float target_rad = recovering ? STEP_REAR_ANGLE : STAND_LEG_RAD - lqr_state_.theta;
         left_cmd_.rad_error = wrap_angle(target_rad - left_cmd_.current_rad);
         right_cmd_.rad_error = wrap_angle(target_rad - right_cmd_.current_rad);
     }
 
-    left_cmd_.target_len = right_cmd_.target_len =
-        step_phase_ == step_phase::retract ? STEP_RETRACT_LEG_LEN : STEP_LEG_LEN;
+    left_cmd_.target_len = right_cmd_.target_len = recovering ? STEP_RETRACT_LEG_LEN : STEP_LEG_LEN;
 }
 
 
