@@ -35,6 +35,7 @@ Observer::joints joint_map(const motor::dm::feedback_t &feedback,
     if(feedback.timestamp == 0) return result;
     result.pos_ = joint_angle(dir * feedback.pos+ offset);
     result.vel_ = dir * feedback.vel;
+    result.torque = dir * feedback.torque;
     result.state = feedback.err;
     return result;
 }

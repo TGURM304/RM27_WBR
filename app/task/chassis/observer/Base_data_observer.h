@@ -19,6 +19,7 @@ struct joints {
     float pos_, vel_; // rad [-π, π)、rad/s
     uint8_t state; // DM 错误码
     uint32_t timestamp; // 最后反馈时间，ms；0 表示尚未收到反馈
+    float torque; // DM 反馈扭矩，N·m，正方向与关节角一致
 };
 
 struct motors {

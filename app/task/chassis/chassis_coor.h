@@ -7,6 +7,7 @@
 
 //协调各个内容工作
 
+#include "chassis_data_conifg.h"
 #include "chassis_lqr.h"
 #include "leg_controller.h"
 #include "Base_data_observer.h"
@@ -40,7 +41,7 @@ namespace Coordinator
     };
     typedef enum
     {
-        E_REST,
+        E_REST, // 正常运行主动停机时，双腿先收腿、受控伸腿，再撤销输出
         E_STAND,
         E_NORMAL,
         E_STEP,
@@ -107,8 +108,17 @@ namespace Coordinator
         [[nodiscard]] bool lqr_active() const {
             return driving_mode() && !fsm_.off_ground_flag && !step_recovering();
         }
+        [[nodiscard]] bool stopping() const {
+            return stop_phase_ == stop_phase::retract || stop_phase_ == stop_phase::extend;
+        }
+        [[nodiscard]] bool leg_active() const {
+            return driving_mode() || command_.mode == E_STAND || stopping();
+        }
+        void stop_retract();
         void rest();//全部电机输出0，并且重新置零所有电机和观测器的积分累计内容
         void restart();//重新置位和重新reset所有电机，然后进行enable
+        [[nodiscard]] const char *debug_phase() const;
+        void debug_output(uint32_t now);
     //打滑检测和机体观测相关内容
     private:
         void body_omega_clc(const processed_data& data);
@@ -133,8 +143,13 @@ namespace Coordinator
         bool state_entry_ = true, restart_pending_ = false;
         bool stand_right_started_ = false;
         unsigned leg_debug_ticks_ = 0;
+        const char *last_debug_phase_ = "初始化";
+        bool last_off_ground_ = false, last_slip_ = false;
         enum class step_phase { approach, swing_back, retract };
         step_phase step_phase_ = step_phase::approach;
+        enum class stop_phase { idle, retract, extend, wait_rest };
+        stop_phase stop_phase_ = stop_phase::idle;
+        uint32_t stop_start_ms_ = 0;
         chassis_command_data command_{};
         bool remote_seen_ = false, last_start_selected_ = false, step_getup_ = false;
         unsigned off_ground_ticks_ = 0, on_ground_ticks_ = 0;

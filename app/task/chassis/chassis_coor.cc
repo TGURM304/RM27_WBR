@@ -10,6 +10,7 @@
 #include "bsp/uart.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 using namespace Coordinator;
 
@@ -423,11 +424,18 @@ void chassis_coor::chassis_command()
     // 双下档保持期间允许关节恢复后再复位，只回待机，起身仍需另一次切档。
     const bool remote_fresh = remote.timestamp != 0 && now - remote.timestamp < 100u;
     if (mode == E_ERROR && !(remote_fresh && remote.s_l == -1 && remote.s_r == -1)) return;
+    const bool rest_selected = remote_fresh && requested_mode == E_REST;
+    if (stop_phase_ == stop_phase::wait_rest) {
+        if (rest_selected) stop_phase_ = stop_phase::idle;
+        return;
+    }
 
     const auto& b = base_.get_data();
     const auto& c = chassis_.get_data();
     const float left_angle = wrap_angle(c.left_leg_state.current_rad - STAND_LEG_RAD);
     const float right_angle = wrap_angle(c.right_leg_state.current_rad - STAND_LEG_RAD);
+    const bool posture_valid = std::isfinite(left_angle) && std::isfinite(right_angle) &&
+                               std::isfinite(b.body.body_theta);
     const bool motors_safe = b.j1.state == 1 && b.j2.state == 1 && b.j3.state == 1 && b.j4.state == 1;
     const bool jump_selected = jump_mode(requested_mode);
     const bool leg_angles_safe = step_recovering() && !jump_selected
@@ -437,8 +445,30 @@ void chassis_coor::chassis_command()
     const bool posture_guard = jump_mode(mode) || (jump_selected && motors_safe) ||
         (driving_mode() && now - normal_start_ms_ >= LQR_ANGLE_GUARD_DELAY_MS);
 
+    const auto fresh = [now](const Observer::joints& joint) {
+        return joint.timestamp != 0 && now - joint.timestamp <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS;
+    };
+    const bool joints_fresh = fresh(b.j1) && fresh(b.j2) && fresh(b.j3) && fresh(b.j4);
     auto next = mode;
-    if ((mode != E_REST && !motors_safe) || (posture_guard && !posture_safe)) {
+    if ((mode == E_NORMAL && rest_selected) || stopping()) {
+        next = E_REST;
+        // 主动停机从切档当帧起允许大摆角和大俯仰角，两段仍要求姿态和关节反馈有效。
+        if (!motors_safe || !joints_fresh || !posture_valid) {
+            next = E_ERROR;
+        } else if (mode == E_NORMAL) {
+            stop_start_ms_ = now;
+            stop_phase_ = stop_phase::retract;
+        } else {
+            // 两段共用起点，跨毫秒计数回绕仍按实际经过时间切换。
+            const uint32_t elapsed = now - stop_start_ms_;
+            if (!remote_fresh || elapsed >= STOP_RETRACT_MS + STOP_SPRING_MS) {
+                stop_phase_ = rest_selected ? stop_phase::idle : stop_phase::wait_rest;
+                state_entry_ = true; // 此时才清理观测器和里程
+            } else if (elapsed >= STOP_RETRACT_MS) {
+                stop_phase_ = stop_phase::extend;
+            }
+        }
+    } else if ((mode != E_REST && !motors_safe) || (posture_guard && !posture_safe)) {
         next = E_ERROR;
     } else {
         switch (mode) {
@@ -480,13 +510,9 @@ void chassis_coor::chassis_command()
         }
     }
 
-    const auto fresh = [now](const Observer::joints& joint) {
-        return joint.timestamp != 0 && now - joint.timestamp <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS;
-    };
     if ((mode == E_STAND || next == E_STAND) && next != E_ERROR) {
         // 倒地起身允许大摆角和俯仰角，但无效姿态不能用于控制。
-        if (!fresh(b.j1) || !fresh(b.j2) || !fresh(b.j3) || !fresh(b.j4) ||
-            !std::isfinite(left_angle) || !std::isfinite(right_angle) || !std::isfinite(b.body.body_theta))
+        if (!joints_fresh || !posture_valid)
             next = E_ERROR;
         else if (!remote_fresh)
             next = E_REST;
@@ -500,6 +526,7 @@ void chassis_coor::chassis_command()
         if (next == E_STAND) stand_right_started_ = step_getup_;
         step_phase_ = step_phase::approach;
         restart_pending_ = next == E_ERROR;
+        if (next == E_ERROR) stop_phase_ = stop_phase::idle;
         if (next == E_JUMP) {
             fsm_.jump_ = jump_phase::thrust;
             jump_lengths_.reset();
@@ -519,7 +546,7 @@ void chassis_coor::chassis_command()
         if (next == E_JUMP && !fsm_.off_ground_flag) fsm_.jump_ = jump_phase::landing;
     }
     if (next == E_JUMP && fsm_.jump_ == jump_phase::takeoff) {
-        if (!fresh(b.j1) || !fresh(b.j2) || !fresh(b.j3) || !fresh(b.j4))
+        if (!joints_fresh)
             jump_lengths_.reset();
         else if (jump_lengths_.update(now, c.left_leg_state.current_len, c.right_leg_state.current_len))
             fsm_.jump_ = jump_phase::flight;
@@ -620,6 +647,9 @@ void chassis_coor::chassis_scheduler()
         case E_JUMP_READY: jump_ready(); break;
         case E_JUMP: jump_task(); break;
         case E_REST:
+            if (stop_phase_ == stop_phase::retract) stop_retract();
+            else if (!stopping()) rest();
+            break;
         case E_ERROR: rest(); break;
     }
     state_entry_ = false;
@@ -669,6 +699,18 @@ void chassis_coor::base_chassis_ctrl()
                             right_height / cosf(lqr_state_.right_theta) : right_height;
     left_cmd_.target_len = std::clamp(left_cmd_.target_len, LEG_LEN_MIN, LEG_LEN_MAX);
     right_cmd_.target_len = std::clamp(right_cmd_.target_len, LEG_LEN_MIN, LEG_LEN_MAX);
+}
+
+// 主动停机从实测腿长重新规划，清掉运行中可能尚未结束的伸腿轨迹。
+void chassis_coor::stop_retract()
+{
+    if (state_entry_) {
+        left_leg_ctrl_->leg_disable();
+        right_leg_ctrl_->leg_disable();
+    }
+    left_cmd_.target_len = right_cmd_.target_len = STOP_LEG_LEN;
+    left_cmd_.rad_error = wrap_angle(STOP_LEG_RAD - left_cmd_.current_rad);
+    right_cmd_.rad_error = wrap_angle(STOP_LEG_RAD - right_cmd_.current_rad);
 }
 
 void chassis_coor::rest()
@@ -747,7 +789,6 @@ void chassis_coor::restart()
 void chassis_coor::chassis_controller()
 {
     output_ = {};
-    const bool driving = driving_mode();
     const bool balancing = lqr_active();
     const bool thrusting = jump_thrusting();
     if (lqr_ctrl_ && balancing) {
@@ -769,17 +810,21 @@ void chassis_coor::chassis_controller()
     } else if (lqr_ctrl_) {
         lqr_ctrl_->lqr_disable();
     }
-    if (thrusting || (!driving && command_.mode != E_STAND)) {
+    if (thrusting || !leg_active()) {
         left_leg_ctrl_->leg_disable();
         right_leg_ctrl_->leg_disable();
         return;
     }
 
     const bool right_active = !right_leg_waiting();
+    const bool extending = stop_phase_ == stop_phase::extend;
     if (!std::isfinite(spring_force_.first) || (right_active && !std::isfinite(spring_force_.second)) ||
+        (stopping() && (!std::isfinite(left_cmd_.current_len) || !std::isfinite(right_cmd_.current_len) ||
+                        !std::isfinite(left_cmd_.current_speed) || !std::isfinite(right_cmd_.current_speed))) ||
         (balancing && !std::isfinite(lqr_state_.theta))) {
         output_ = {};
         command_ = {.mode = E_ERROR};
+        stop_phase_ = stop_phase::idle;
         state_entry_ = true;
         left_leg_ctrl_->leg_disable();
         right_leg_ctrl_->leg_disable();
@@ -798,17 +843,24 @@ void chassis_coor::chassis_controller()
         right_cmd_.forward_x = right_gain * fx;
         right_cmd_.forward_y = right_gain * fy;
     }
-    // 弹簧沿虚拟腿伸展，反向补偿不随重力前馈衰减，也不引入摆动力矩。
-    left_cmd_.forward_force_L = -spring_force_.first;
-    if (right_active) right_cmd_.forward_force_L = -spring_force_.second;
+    // 停机伸腿时按单腿长度平滑介入，区间两端斜率为零，MIT 零速阻尼全程生效。
+    const auto spring_gain = [extending](float len) {
+        if (!extending) return 1.0f;
+        static_assert(STOP_SPRING_START_LEN < STOP_SPRING_END_LEN);
+        const float u = std::clamp((len - STOP_SPRING_START_LEN) /
+                                   (STOP_SPRING_END_LEN - STOP_SPRING_START_LEN), 0.0f, 1.0f);
+        return STOP_SPRING_GAIN * (u * u * (3.0f - 2.0f * u));
+    };
+    left_cmd_.forward_force_L = -spring_gain(left_cmd_.current_len) * spring_force_.first;
+    if (right_active) right_cmd_.forward_force_L = -spring_gain(right_cmd_.current_len) * spring_force_.second;
 
-    const bool control_leg_angle = !balancing;
+    const bool control_leg_angle = !balancing && !extending;
     left_leg_ctrl_->leg_enable();
-    left_leg_ctrl_->leg_ctrl_clc(left_cmd_, true, control_leg_angle);
+    left_leg_ctrl_->leg_ctrl_clc(left_cmd_, !extending, control_leg_angle);
     output_.left_leg = left_leg_ctrl_->get_output();
     if (right_active) {
         right_leg_ctrl_->leg_enable();
-        right_leg_ctrl_->leg_ctrl_clc(right_cmd_, true, control_leg_angle);
+        right_leg_ctrl_->leg_ctrl_clc(right_cmd_, !extending, control_leg_angle);
         output_.right_leg = right_leg_ctrl_->get_output();
     }
 }
@@ -816,7 +868,7 @@ void chassis_coor::chassis_controller()
 void chassis_coor::chassis_actuator()
 {
     const bool balancing = lqr_active();
-    const bool active = driving_mode() || command_.mode == E_STAND;
+    const bool active = leg_active();
     const bool thrusting = jump_thrusting();
     float j1 = 0, j2 = 0, j3 = 0, j4 = 0;
     if (thrusting) {
@@ -844,31 +896,33 @@ void chassis_coor::chassis_actuator()
     }
     const auto& b = base_.get_data();
     const uint32_t now = bsp_time_get_ms();
-    const bool compensate = active && !thrusting;
+    static_assert(STOP_MIT_KD >= 0.0f && STOP_MIT_KD <= 5.0f);
+    const bool extending = stop_phase_ == stop_phase::extend;
+    const float kd = extending ? STOP_MIT_KD : 0.0f;
+    const bool compensate = active && !thrusting && !extending;
     // 等待中的右腿可能被气弹簧带动，零目标力矩时也必须关掉速度摩擦补偿。
     const bool compensate_right = compensate && !right_leg_waiting();
-    const auto send_joint = [now](motor::dm *joint, const Observer::joints& feedback, bool friction,
-                                              float torque, float dir, float& model_torque) {
+    const auto send_joint = [now, kd](motor::dm *joint, const Observer::joints& feedback, bool friction,
+                                      float torque, float dir, float& model_torque) {
         const bool fresh = feedback.timestamp != 0 && now - feedback.timestamp <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS
             && std::isfinite(feedback.vel_);
         const float omega = fresh ? feedback.vel_ : 0.0f;
         if (!std::isfinite(torque)) {
             joint->disable();
             model_torque = 0.0f;
-            return std::pair{0.0f, omega};
+            return;
         }
         const float limit = std::min(JOINT_TORQUE_LIMIT, joint->get_param()->t_max);
         // 支撑力反解使用模型力矩，电机内部摩擦补偿只加到发送命令。
         model_torque = std::clamp(torque, -limit, limit);
         const auto *params = friction && fresh && feedback.state == 1 ? &joint_friction : nullptr;
         const float sent = firc_feed::torque_command(model_torque, omega, params, limit);
-        joint->control(0, 0, 0, 0, sent * dir);
-        return std::pair{sent - model_torque, omega};
+        joint->control(0, 0, 0, kd, sent * dir);
     };
-    const auto [t1, w1] = send_joint(motors_.right_forward, b.j1, compensate_right, j1, J1_dir, right_applied_torque_.first);
-    const auto [t2, w2] = send_joint(motors_.right_back, b.j2, compensate_right, j2, J2_dir, right_applied_torque_.second);
-    const auto [t3, w3] = send_joint(motors_.left_back, b.j3, compensate, j3, J3_dir, left_applied_torque_.second);
-    const auto [t4, w4] = send_joint(motors_.left_forward, b.j4, compensate, j4, J4_dir, left_applied_torque_.first);
+    send_joint(motors_.right_forward, b.j1, compensate_right, j1, J1_dir, right_applied_torque_.first);
+    send_joint(motors_.right_back, b.j2, compensate_right, j2, J2_dir, right_applied_torque_.second);
+    send_joint(motors_.left_back, b.j3, compensate, j3, J3_dir, left_applied_torque_.second);
+    send_joint(motors_.left_forward, b.j4, compensate, j4, J4_dir, left_applied_torque_.first);
     // 轮轴力矩 N·m 转原始电流指令。
     constexpr float rotor_kt = WHEEL_ORIGINAL_TORQUE_CONSTANT / WHEEL_ORIGINAL_REDUCTION;
     constexpr float torque_to_current = WHEEL_MAX_RAW_CURRENT / (WHEEL_MAX_CURRENT * rotor_kt * WHEEL_REDUCTION);
@@ -885,10 +939,79 @@ void chassis_coor::chassis_actuator()
         restart_pending_ = false;
     }
 
-    if (++leg_debug_ticks_ >= LEG_LEN_TD_DEBUG_DIV) {
-        leg_debug_ticks_ = 0;
-        // J1～J4，每组为限幅后的补偿增量 (N·m)、输出轴角速度 (rad/s)。
-        bsp_uart_printf_async(E_UART_1, "%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\r\n",
-                              t1, w1, t2, w2, t3, w3, t4, w4);
+    debug_output(now);
+}
+
+// 按本周期实际执行的阶段报告，包含同属待机模式的各段停机动作。
+const char *chassis_coor::debug_phase() const
+{
+    switch (command_.mode) {
+        case E_REST:
+            switch (stop_phase_) {
+                case stop_phase::idle: return "待机（已撤力）";
+                case stop_phase::retract: return "停机收腿";
+                case stop_phase::extend: {
+                    const bool left = left_cmd_.forward_force_L != 0.0f;
+                    const bool right = right_cmd_.forward_force_L != 0.0f;
+                    if (left && right) return "阻尼伸腿（双腿补偿）";
+                    if (left) return "阻尼伸腿（左腿补偿）";
+                    if (right) return "阻尼伸腿（右腿补偿）";
+                    return "阻尼伸腿（无补偿）";
+                }
+                case stop_phase::wait_rest: return "已撤力，等待切回待机档";
+            }
+            break;
+        case E_STAND: return right_leg_waiting() ? "起身（左腿）" : "起身（双腿）";
+        case E_NORMAL: return "正常行驶";
+        case E_STEP:
+            switch (step_phase_) {
+                case step_phase::approach: return "接近台阶";
+                case step_phase::swing_back: return "上台阶后摆";
+                case step_phase::retract: return "上台阶收腿";
+            }
+            break;
+        case E_JUMP_READY: return "跳跃准备";
+        case E_JUMP:
+            switch (fsm_.jump_) {
+                case jump_phase::thrust: return "跳跃蹬伸";
+                case jump_phase::takeoff: return "跳跃起跳";
+                case jump_phase::flight: return "跳跃腾空";
+                case jump_phase::landing: return "跳跃落地";
+            }
+            break;
+        case E_ERROR: return "故障保护（已撤力）";
     }
+    return "未知状态";
+}
+
+// 状态逐周期检查，数值按固定周期异步输出，避免漏掉短于采样间隔的阶段。
+void chassis_coor::debug_output(uint32_t now)
+{
+    const char *phase = debug_phase();
+    const bool off_ground = fsm_.off_ground_flag;
+    const bool slip = fsm_.slip_.active;
+    if (std::strcmp(phase, last_debug_phase_) != 0 || off_ground != last_off_ground_ || slip != last_slip_) {
+        const auto status = bsp_uart_printf_async(E_UART_1, "# %lu ms %s%s%s -> %s%s%s\r\n",
+            static_cast<unsigned long>(now), last_debug_phase_, last_off_ground_ ? " 离地" : "",
+            last_slip_ ? " 打滑" : "", phase, off_ground ? " 离地" : "", slip ? " 打滑" : "");
+        if (status == BSP_STATUS_OK) {
+            last_debug_phase_ = phase;
+            last_off_ground_ = off_ground;
+            last_slip_ = slip;
+        }
+    }
+
+    if (++leg_debug_ticks_ < LEG_LEN_TD_DEBUG_DIV) return;
+    leg_debug_ticks_ = 0;
+    const auto& b = base_.get_data();
+    const auto& c = chassis_.get_data();
+    const auto fresh = [now](const Observer::joints& j) {
+        return j.timestamp != 0 && now - j.timestamp <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS;
+    };
+    const bool left = fresh(b.j3) && fresh(b.j4);
+    const bool right = fresh(b.j1) && fresh(b.j2);
+    // J1～J4 反馈扭矩 (N·m)、左/右腿长 (m)、左/右腿长速度 (m/s)，伸长为正。
+    bsp_uart_printf_async(E_UART_1, "%.5f,%.5f,%.5f,%.5f\r\n",
+        fresh(b.j1) ? b.j1.torque : NAN, fresh(b.j2) ? b.j2.torque : NAN,
+        left ? c.left_leg_state.current_len : NAN, right ? c.right_leg_state.current_len : NAN);
 }

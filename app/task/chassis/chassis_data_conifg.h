@@ -69,6 +69,13 @@
 #define LEG_LEN_TD_ZETA (1.15f)
 #define LEG_LEN_TD_MAX_SPEED (0.5f) // m/s
 #define LEG_LEN_TD_DEBUG_DIV (5u) // 串口输出间隔，tick
+
+// 左右腿共用 PID 参数，积分项和输出限幅的单位与各环输出一致。
+#define LEG_LEN_PID   {.kp = 8.0f,   .ki = 0.0f,  .kd = 0.0f, .int_limit = 0.0f,  .out_limit = 0.65f}  // 腿长环，m/s
+#define LEG_SPEED_PID {.kp = 200.0f, .ki = 15.0f, .kd = 0.0f, .int_limit = 70.0f, .out_limit = 150.0f} // 腿长速度环，N
+#define LEG_RAD_PID   {.kp = 20.0f,  .ki = 0.0f,  .kd = 0.0f, .int_limit = 0.0f,  .out_limit = 5.0f}   // 摆角环，rad/s
+#define LEG_OMEGA_PID {.kp = 10.0f,  .ki = 1.5f,  .kd = 0.0f, .int_limit = 15.0f,  .out_limit = 30.0f}  // 摆角速度环，N·m
+
 #define JUMP_READY_LEG_LEN (0.14f) // m
 #define JUMP_THRUST_END_LEN (0.30f) // m，双腿均严格超过时结束蹬伸
 #define JUMP_STABLE_WINDOW_MS (100u)
@@ -91,6 +98,14 @@
 #define NORMAL_INIT_HEIGHT (0.18f)
 #define STAND_LEG_RAD (PI / 2.0f)
 #define STAND_LEG_RAD_TOL (15.0f/180.0f*PI)
+#define STOP_LEG_LEN (0.15f) // m，仅用于正常运行主动停机
+#define STOP_LEG_RAD (120.0f / 180.0f * PI) // 机体系摆角，竖直为 π/2
+#define STOP_RETRACT_MS (200u)
+#define STOP_SPRING_MS (3000u) // 停机第二阶段阻尼伸腿时间
+#define STOP_SPRING_START_LEN (0.16f) // m，阻尼伸腿时单腿开始补偿的长度
+#define STOP_SPRING_END_LEN (0.20f) // m，补偿达到设定比例的长度
+#define STOP_SPRING_GAIN (0.15f) // 停机第二阶段气弹簧补偿比例上限
+#define STOP_MIT_KD (5.0f) // N·m/(rad/s)，四关节零速阻尼，驱动范围 0～5
 #define OFF_GROUND_DETECTION_ENABLED 1 // 自动离地检测，使用电机与气弹簧共同产生的支撑力
 #define OFF_GROUND_FORCE_THRESHOLD (100.0f) // N，双侧支持力之和严格低于时计数
 #define ON_GROUND_FORCE_THRESHOLD (60.0f) // N，双侧严格高于时计数
