@@ -408,7 +408,6 @@ void chassis_coor::chassis_command()
     const auto now = bsp_time_get_ms();
     auto requested_mode = E_REST;
     bool start_request = false, step_request = false;
-    bool reset_request = false;
     if (remote.timestamp != 0) {
         if (remote.s_l == 0 && remote.s_r == -1) requested_mode = E_STAND;
         else if (remote.s_l == 0 && remote.s_r == 0) requested_mode = E_STEP;
@@ -418,14 +417,12 @@ void chassis_coor::chassis_command()
         const bool start_selected = requested_mode == E_STAND;
         start_request = remote_seen_ && start_selected && !last_start_selected_;
         step_request = requested_mode == E_STEP && last_start_selected_;
-        reset_request = last_reset_selected_ && start_selected;
         remote_seen_ = true;
         last_start_selected_ = start_selected;
     }
-    // 故障锁存时仍跟踪拨杆，断联前的双下档不能用于复位。
-    last_reset_selected_ = remote.timestamp != 0 && now - remote.timestamp < 100u &&
-                           remote.s_l == -1 && remote.s_r == -1;
-    if (mode == E_ERROR && !reset_request) return;
+    // 双下档保持期间允许关节恢复后再复位，只回待机，起身仍需另一次切档。
+    const bool remote_fresh = remote.timestamp != 0 && now - remote.timestamp < 100u;
+    if (mode == E_ERROR && !(remote_fresh && remote.s_l == -1 && remote.s_r == -1)) return;
 
     const auto& b = base_.get_data();
     const auto& c = chassis_.get_data();
@@ -478,7 +475,7 @@ void chassis_coor::chassis_command()
                 }
                 break;
             case E_ERROR:
-                if (posture_safe) next = E_STAND;
+                next = E_REST;
                 break;
         }
     }
@@ -487,10 +484,12 @@ void chassis_coor::chassis_command()
         return joint.timestamp != 0 && now - joint.timestamp <= WHEEL_FORCE_FEEDBACK_TIMEOUT_MS;
     };
     if ((mode == E_STAND || next == E_STAND) && next != E_ERROR) {
-        if (!fresh(b.j1) || !fresh(b.j2) || !fresh(b.j3) || !fresh(b.j4))
+        // 倒地起身允许大摆角和俯仰角，但无效姿态不能用于控制。
+        if (!fresh(b.j1) || !fresh(b.j2) || !fresh(b.j3) || !fresh(b.j4) ||
+            !std::isfinite(left_angle) || !std::isfinite(right_angle) || !std::isfinite(b.body.body_theta))
             next = E_ERROR;
-        else if (remote.timestamp == 0 || now - remote.timestamp >= 100u)
-            next = mode == E_ERROR ? E_ERROR : E_REST;
+        else if (!remote_fresh)
+            next = E_REST;
     }
 
     if (next != mode) {
