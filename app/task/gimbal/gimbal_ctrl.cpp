@@ -9,46 +9,34 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 
 using namespace Gimbal;
-
-#define GIMBAL_TWO_PI (2.0f * std::numbers::pi_v<float>)
 
 namespace {
 bool pitch_feedback_valid(const motor::dm::feedback_t &motor) {
     return motor.err == 1 && motor.timestamp != 0 && bsp_time_get_ms() - motor.timestamp <= PIT_FEEDBACK_TIMEOUT_MS &&
            std::isfinite(motor.pos);
 }
-
-// SMC 的 set_param 不返回状态，参数被拒绝时也要禁止摩擦前馈单独驱动电机。
-bool valid_yaw_param(const controller::smc_param &p) {
-    return std::isfinite(p.C) && p.C >= 0.0f && std::isfinite(p.K) && p.K >= 0.0f &&
-           std::isfinite(p.epsilon) && p.epsilon >= 0.0f && std::isfinite(p.error_eps) && p.error_eps >= 0.0f &&
-           std::isfinite(p.J) && p.J > 0.0f && std::isfinite(p.u_max) && p.u_max > 0.0f &&
-           std::isfinite(p.q) && std::isfinite(p.p) && p.q > 0.0f && p.q < p.p;
-}
 }
 
 gimbal_ctrl::gimbal_ctrl(ins::data_t *data, motor::dji *yaw_motor, motor::dm *pitch_motor)
     : gimbal_ptr_{data, yaw_motor, pitch_motor} {}
 
-// 两轴控制器输出均为 N·m。重新设参时清除旧轨迹、积分和待发送的力矩。
+// 两轴控制器输出均为 N·m。重新设参时清除差分历史、积分和待发送的力矩。
 void gimbal_ctrl::param_set(const controller::pid::pid_para_t pit_pos_param,
                             const controller::pid::pid_para_t pit_speed_param,
                             const controller::smc_param yaw_param) {
     pit_pos.init(pit_pos_param);
     pit_speed.init(pit_speed_param);
-    pit_rate_limit_ = pit_pos_param.out_limit;
-    pit_torque_limit_ = pit_speed_param.out_limit;
     yaw_smc_.set_param(yaw_param, ctrl_freq);
-    yaw_torque_limit_ = valid_yaw_param(yaw_param) ? std::min(yaw_param.u_max, YAW_KT * YAW_MAX_CURRENT) : 0.0f;
+    // SMC 拒绝参数时也禁止摩擦前馈单独驱动电机。
+    yaw_torque_limit_ = yaw_smc_.configured() ? std::min(yaw_param.u_max, YAW_KT * YAW_MAX_CURRENT) : 0.0f;
     clear();
 }
 
 // 驱动初始化后保持失能，由任务显式使能。
 void gimbal_ctrl::gimbal_init() {
-    if (initialized_ || !gimbal_ptr_.data_ || !gimbal_ptr_.yaw_motor_) return;
+    if (initialized_ || !gimbal_ptr_.ins_ || !gimbal_ptr_.yaw_motor_) return;
 
     gimbal_ptr_.yaw_motor_->init();
     gimbal_ptr_.yaw_motor_->disable();
@@ -82,44 +70,36 @@ void gimbal_ctrl::gimbal_disable() {
     clear();
 }
 
-// 只清除计算状态。下次计算以实测航向为 TD 初值，避免从零点起步。
 void gimbal_ctrl::clear() {
-    yaw_td_ready_ = false;
     yaw_smc_.clear();
     pit_pos.clear();
     pit_speed.clear();
     yaw_rate_ = 0.0f;
     yaw_torque_ = pit_torque_ = 0.0f;
-    yaw_friction_ = pit_gravity_ = 0.0f;
+    yaw_friction_ = 0.0f;
 }
 
 // 同一帧 INS 反馈用于两轴闭环和后续摩擦补偿。角度 rad，角速度 rad/s。
-void gimbal_ctrl::ctrl_clc(target cmd) {
+void gimbal_ctrl::ctrl_clc(float tar_pit, float tar_yaw, float tar_dot_yaw) {
     if (!enabled_) return;
 
     const auto state = bsp_sys_enter_critical();
-    const float yaw = gimbal_ptr_.data_->yaw;
-    yaw_rate_ = gimbal_ptr_.data_->gyro[2];
-    const float pitch = gimbal_ptr_.data_->pitch;
-    const float pitch_rate = gimbal_ptr_.data_->gyro[1];
+    const float yaw = gimbal_ptr_.ins_->yaw;
+    yaw_rate_ = gimbal_ptr_.ins_->gyro[2];
+    const float pitch = gimbal_ptr_.ins_->pitch;
+    const float pitch_rate = gimbal_ptr_.ins_->gyro[1];
     bsp_sys_exit_critical(state);
 
-    if (!std::isfinite(yaw) || !std::isfinite(yaw_rate_) || !std::isfinite(cmd.tar_yaw) ||
+    if (!std::isfinite(yaw) || !std::isfinite(yaw_rate_) ||
+        !std::isfinite(tar_yaw) || !std::isfinite(tar_dot_yaw) ||
         (gimbal_ptr_.pitch_motor_ && (!std::isfinite(pitch) || !std::isfinite(pitch_rate) ||
-                                      !std::isfinite(cmd.tar_pit) || !std::isfinite(cmd.tar_dot_pit)))) {
+                                      !std::isfinite(tar_pit)))) {
         clear();
         return;
     }
 
-    yaw_friction_ = pit_gravity_ = 0.0f;
-    if (!yaw_td_ready_) {
-        yaw_td_.clear(yaw);
-        yaw_td_ready_ = true;
-    }
-    // 将反馈展开到 TD 目标附近，避免跨 ±π 时 SMC 误差跳变一圈。
-    const auto [yaw_target, yaw_target_rate] = yaw_td_.update_limit(cmd.tar_yaw);
-    const float yaw_now = yaw_target + std::remainder(yaw - yaw_target, GIMBAL_TWO_PI);
-    yaw_torque_ = yaw_smc_.smc_update(yaw_target, yaw_target_rate, 0.0f, yaw_now, yaw_rate_);
+    yaw_friction_ = 0.0f;
+    yaw_torque_ = yaw_smc_.smc_update(tar_yaw, tar_dot_yaw, yaw, yaw_rate_);
     if (!gimbal_ptr_.pitch_motor_) return;
 
     // 只用编码器剩余行程约束对地目标，避免将底盘倾角当成关节角误差。
@@ -133,25 +113,23 @@ void gimbal_ctrl::ctrl_clc(target cmd) {
     }
     const float end_a = pitch + PIT_DIRECTION * (PIT_LIMIT_MIN - motor.pos);
     const float end_b = pitch + PIT_DIRECTION * (PIT_LIMIT_MAX - motor.pos);
-    const float pitch_target = std::clamp(cmd.tar_pit, std::min(end_a, end_b), std::max(end_a, end_b));
-    const float pitch_rate_target = std::clamp(pit_pos.update(pitch, pitch_target, dt) + cmd.tar_dot_pit,
-                                               -pit_rate_limit_, pit_rate_limit_);
+    const float pitch_target = std::clamp(tar_pit, std::min(end_a, end_b), std::max(end_a, end_b));
+    const float pitch_rate_target = pit_pos.update(pitch, pitch_target, dt);
     pit_torque_ = pit_speed.update(pitch_rate, pitch_rate_target, dt);
 }
 
 // 平滑库仑摩擦与黏性摩擦补偿，单位 N·m。
 void gimbal_ctrl::forward_feed() {
+    if (!enabled_) return;
     yaw_friction_ = YAW_FRICTION_NM * std::tanh(YAW_FRICTION_SLOPE * yaw_rate_) + YAW_VISCOUS * yaw_rate_;
-    pit_gravity_ = 0.0f;  // RM26 无重力补偿参数，待标定（N·m）。
 }
 
-// 合成两轴力矩，更新 DJI 发送缓冲并下发达妙 MIT 纯力矩命令。返回 Yaw 指令力矩（N·m）。
 void gimbal_ctrl::update() {
+    if (!enabled_) return;
     const float yaw_torque = std::clamp(yaw_torque_ + yaw_friction_, -yaw_torque_limit_, yaw_torque_limit_);
     const float yaw_current = yaw_torque / YAW_KT;
     gimbal_ptr_.yaw_motor_->update(yaw_current * (YAW_MAX_CMD / YAW_MAX_CURRENT));
 
-    // 4310 的 MIT 力矩编码向下取整，负端预留一个量化步长，保证解码后也在限幅内。
-    float pit_torque = std::clamp(PIT_DIRECTION * (pit_torque_ + pit_gravity_),-pit_torque_limit_, pit_torque_limit_);
-    gimbal_ptr_.pitch_motor_->control(0.0f, 0.0f, 0.0f, 0.0f, pit_torque);
+    // Pitch 保留串级 PID 计算，调试期间仅下发零力矩。
+    if (auto *pitch = gimbal_ptr_.pitch_motor_) pitch->control(0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
 }

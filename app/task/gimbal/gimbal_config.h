@@ -5,9 +5,11 @@
 #ifndef TROBOT_GIMBAL_CONFIG_H
 #define TROBOT_GIMBAL_CONFIG_H
 
-#include "../../../components/motor/include/motor/dji.h"
-#include "../../../components/motor/include/motor/dm.h"
-#include "../../../bsp/include/bsp/can.h"
+#include "bsp/can.h"
+
+namespace Gimbal {
+    inline constexpr unsigned ctrl_freq = 1000;  // Hz
+}
 
 //机械相关参数
 #define YAW_ZERO 6000
@@ -24,8 +26,8 @@
 #define YAW_MAX_CMD (16384.0f)
 
 // 云台电机力矩上限单位为 N·m。
-#define TEST_YAW_TORQUE_MAX (1.0f)
-#define YAW_TEMP_STOP (55u)
+#define TEST_YAW_TORQUE_MAX (2.24f)
+#define YAW_TEMP_STOP (75u)
 #define YAW_FEEDBACK_TIMEOUT_MS (3u)
 #define YAW_INS_TIMEOUT_MS (20u)
 #define TEST_PIT_TORQUE_MAX (1.0f)
@@ -35,9 +37,6 @@
 
 // 右摇杆水平满杆时的目标角速度（rad/s）。
 #define YAW_RC_RATE (7.5f)
-// INS 或电机超速时失能（rad/s），调摇杆灵敏度时保持保护阈值不变。
-#define YAW_RATE_STOP (8.8f)
-
 //硬件设置
 #define YAW_CAN_PORT E_CAN_3
 #define PIT_CAN_PORT E_CAN_1
@@ -45,13 +44,17 @@
 #define PIT_SLAVE_ID 0x01
 
 //功能调试参数
-// 当前试调值，J 单位 kg·m²。摩擦前馈沿用 RM26，幅值换算为 N·m。
+// 当前试调值，J 单位 kg·m²。库仑摩擦前馈沿用 RM26，幅值换算为 N·m。
 #define YAW_FRICTION_NM (YAW_KT * 0.22f)
 #define YAW_FRICTION_SLOPE (1.5f)
-#define YAW_VISCOUS (0.0f)
-// 死区会同时切断速度反馈与加速度前馈，设为零避免跨界力矩突跳。
-#define YAW_SMC {.C = 34.0f, .K = 34.0f, .error_eps = 0.0f, .q = 21.0f, .p = 27.0f, \
-                 .u_max = TEST_YAW_TORQUE_MAX, .J = 0.01295f, .angle = 0.0f, .ang_vel = 0.0f, .epsilon = 0.5f}
+#define YAW_VISCOUS (0.002f)  // N·m·s/rad，试调初值，待实测标定。
+// 以原始角差判断 0.01° 死区。宽度 1° 时，0.2° 处的倍率为 1 + 5.2 / (1 + 0.2²) = 6。
+#define YAW_SMC {.C = 16.0f, .K = 35.0f, .error_eps = 0.01f/180.0f*M_PI, .q = 21.0f, .p = 27.0f, \
+                 .u_max = TEST_YAW_TORQUE_MAX, .J = 0.01395f, .angle = 0.0, .ang_vel = 0.0f, .epsilon = 0.1f, \
+                 .wrap_angle = true, .error_gain = 5.2f, .error_width = M_PI / 180.0f}
+// #define YAW_SMC {.C = 35.0f, .K = 130.0f, .error_eps = 0.001f, .q = 21.0f, .p = 27.0f, \
+// .u_max = 16384, .J = 1.0f, .angle = 0.0, .ang_vel = 0.0f, .epsilon = 0.5f, \
+// .wrap_angle = true}
 #define TRIGGER_SPEED {.kp = 20.0f,  .ki = 0.0f,  .kd = 0.0f, .int_limit = 1000.0f,  .out_limit = 16384.0f}
 #define PITCH_POS_PID  {.kp = 15.0f,  .ki = 0.0f,  .kd = 0.0f, .int_limit = 0.0f,  .out_limit = 8.0f}
 #define PIT_SPEED_PID {.kp = 2.0f,  .ki = 0.5f,  .kd = 0.0f, .int_limit = TEST_PIT_TORQUE_MAX, .out_limit = TEST_PIT_TORQUE_MAX}
