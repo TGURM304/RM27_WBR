@@ -9,14 +9,20 @@
 #include "bsp/buzzer.h"
 #include "ins/ins.h"
 #include "chassis_data_conifg.h"
+#include "gimbal_task.h"
 #include "music/music.h"
 #include "rc/dr16.h"
 #include "rc/ht10.h"
-#include "utils/logger.h"
 #include "utils/os.h"
-#include "utils/terminal.h"
+#include "../task_config.h"
+
 extern void example_task(void *args);
+#ifdef TASK_CHASSIS
 extern void chassis_task(void *args);
+#endif
+#ifdef TASK_GIMBAL
+extern void gimbal_task(void *args);
+#endif
 
 static constexpr music::tone_t ready_tone[] {
     { 4500, 75 },
@@ -58,9 +64,16 @@ extern "C" [[noreturn]] void app_entrance(void *args) {
     BSP_ASSERT(os::task::static_create(
         example_task, nullptr, "example_task", 512, os::task::Priority::HIGH
         ));
+#ifdef TASK_CHASSIS
     BSP_ASSERT(os::task::static_create(
             chassis_task, nullptr, "chassis_task", 2048, os::task::Priority::HIGH
         ));
+#endif
+#ifdef TASK_GIMBAL
+    BSP_ASSERT(os::task::static_create(
+        gimbal_task, nullptr, "gimbal", 2048, os::task::Priority::HIGH
+    ));
+#endif
 
     for (;;) {
         if (hw_failed == 0) {
