@@ -1,0 +1,9 @@
+//
+// Created by klnormal on 12/29/26.
+//
+
+#ifndef TROBOT_BOARD_COMMUNICATE_H
+#define TROBOT_BOARD_COMMUNICATE_H
+
+
+#endif //TROBOT_BOARD_COMMUNICATE_H

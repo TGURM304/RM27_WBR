@@ -37,11 +37,10 @@ namespace Gimbal
         void ctrl_clc(target cmd_target_);
         void forward_feed();
         void clear();
-        // 合成并下发已接入轴的指令，返回限幅后的 Yaw 力矩（N·m）。
-        float update();
-        void param_set(const controller::pid::pid_para_t pit_pos,
-            const controller::pid::pid_para_t pit_speed,
-            const controller::smc_param yaw_smc);
+        void update();
+        void param_set(controller::pid::pid_para_t pit_pos,
+            controller::pid::pid_para_t pit_speed,
+            controller::smc_param yaw_smc);
         void gimbal_init();
         void gimbal_enable();
         void gimbal_disable();

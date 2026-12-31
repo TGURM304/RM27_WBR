@@ -139,34 +139,19 @@ void gimbal_ctrl::ctrl_clc(target cmd) {
     pit_torque_ = pit_speed.update(pitch_rate, pitch_rate_target, dt);
 }
 
-// RM26 的摩擦补偿幅值为 0.22 A，换算成力矩后与 SMC 输出相加。
+// 平滑库仑摩擦与黏性摩擦补偿，单位 N·m。
 void gimbal_ctrl::forward_feed() {
-    yaw_friction_ = YAW_KT * 0.22f * std::tanh(1.5f * yaw_rate_);
+    yaw_friction_ = YAW_FRICTION_NM * std::tanh(YAW_FRICTION_SLOPE * yaw_rate_) + YAW_VISCOUS * yaw_rate_;
     pit_gravity_ = 0.0f;  // RM26 无重力补偿参数，待标定（N·m）。
 }
 
 // 合成两轴力矩，更新 DJI 发送缓冲并下发达妙 MIT 纯力矩命令。返回 Yaw 指令力矩（N·m）。
-float gimbal_ctrl::update() {
-    if (!enabled_) return 0.0f;
-
+void gimbal_ctrl::update() {
     const float yaw_torque = std::clamp(yaw_torque_ + yaw_friction_, -yaw_torque_limit_, yaw_torque_limit_);
     const float yaw_current = yaw_torque / YAW_KT;
     gimbal_ptr_.yaw_motor_->update(yaw_current * (YAW_MAX_CMD / YAW_MAX_CURRENT));
-    if (!gimbal_ptr_.pitch_motor_) return yaw_torque;
 
     // 4310 的 MIT 力矩编码向下取整，负端预留一个量化步长，保证解码后也在限幅内。
-    const float step = 2.0f * gimbal_ptr_.pitch_motor_->get_param()->t_max / 4095.0f;
-    float pit_torque = std::clamp(PIT_DIRECTION * (pit_torque_ + pit_gravity_),
-                                  std::min(0.0f, step - pit_torque_limit_), pit_torque_limit_);
-    // 底盘倾斜时 INS 俯仰角与关节角不同，行程端点按电机反馈禁止继续向外施力。
-    const auto motor = gimbal_ptr_.pitch_motor_->state();
-    if (!pitch_feedback_valid(motor) ||
-        (motor.pos <= PIT_LIMIT_MIN && pit_torque < 0.0f) || (motor.pos >= PIT_LIMIT_MAX && pit_torque > 0.0f)) {
-        pit_pos.clear();
-        pit_speed.clear();
-        pit_torque_ = 0.0f;
-        pit_torque = 0.0f;
-    }
+    float pit_torque = std::clamp(PIT_DIRECTION * (pit_torque_ + pit_gravity_),-pit_torque_limit_, pit_torque_limit_);
     gimbal_ptr_.pitch_motor_->control(0.0f, 0.0f, 0.0f, 0.0f, pit_torque);
-    return yaw_torque;
 }
