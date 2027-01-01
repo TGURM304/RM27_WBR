@@ -80,7 +80,7 @@ void gimbal_ctrl::clear() {
 }
 
 // 同一帧 INS 反馈用于两轴闭环和后续摩擦补偿。角度 rad，角速度 rad/s。
-void gimbal_ctrl::ctrl_clc(float tar_pit, float tar_yaw, float tar_dot_yaw) {
+void gimbal_ctrl::ctrl_clc(float tar_pit, float tar_yaw) {
     if (!enabled_) return;
 
     const auto state = bsp_sys_enter_critical();
@@ -91,7 +91,7 @@ void gimbal_ctrl::ctrl_clc(float tar_pit, float tar_yaw, float tar_dot_yaw) {
     bsp_sys_exit_critical(state);
 
     if (!std::isfinite(yaw) || !std::isfinite(yaw_rate_) ||
-        !std::isfinite(tar_yaw) || !std::isfinite(tar_dot_yaw) ||
+        !std::isfinite(tar_yaw) ||
         (gimbal_ptr_.pitch_motor_ && (!std::isfinite(pitch) || !std::isfinite(pitch_rate) ||
                                       !std::isfinite(tar_pit)))) {
         clear();
@@ -99,7 +99,8 @@ void gimbal_ctrl::ctrl_clc(float tar_pit, float tar_yaw, float tar_dot_yaw) {
     }
 
     yaw_friction_ = 0.0f;
-    yaw_torque_ = yaw_smc_.smc_update(tar_yaw, tar_dot_yaw, yaw, yaw_rate_);
+    // 显式给零，避免 SMC 对阶跃目标做速度和加速度差分。
+    yaw_torque_ = yaw_smc_.smc_update(tar_yaw, 0.0f, 0.0f, yaw, yaw_rate_);
     if (!gimbal_ptr_.pitch_motor_) return;
 
     // 只用编码器剩余行程约束对地目标，避免将底盘倾角当成关节角误差。
@@ -129,7 +130,6 @@ void gimbal_ctrl::update() {
     const float yaw_torque = std::clamp(yaw_torque_ + yaw_friction_, -yaw_torque_limit_, yaw_torque_limit_);
     const float yaw_current = yaw_torque / YAW_KT;
     gimbal_ptr_.yaw_motor_->update(yaw_current * (YAW_MAX_CMD / YAW_MAX_CURRENT));
-
     // Pitch 保留串级 PID 计算，调试期间仅下发零力矩。
     if (auto *pitch = gimbal_ptr_.pitch_motor_) pitch->control(0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
 }

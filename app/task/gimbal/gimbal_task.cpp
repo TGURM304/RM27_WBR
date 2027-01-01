@@ -6,7 +6,6 @@
 #include "gimbal_ctrl.h"
 #include "gimbal_config.h"
 #include "bsp/time.h"
-#include "planner/tracking_differ.h"
 #include "rc/dr16.h"
 #include "utils/os.h"
 #include "utils/vofa.h"
@@ -27,13 +26,11 @@
     gimbal.gimbal_init();
     gimbal.param_set({}, {}, YAW_SMC);
 
-    planner::tracking_differ yaw_td(60.0f, 1.0f, Gimbal::ctrl_freq);
-    bool yaw_td_ready = false;
+    float raw_target = 0.0f;
+    bool integrating = false;
     static_assert(configTICK_RATE_HZ % Gimbal::ctrl_freq == 0);
     constexpr TickType_t period = configTICK_RATE_HZ / Gimbal::ctrl_freq;
-    uint8_t cnt = 0;
     for (;;) {
-        cnt ++;
         const auto remote = rc::dr16::state();
         imu = ins::state();
         const auto motor = yaw.state();
@@ -48,25 +45,28 @@
         if (!run) gimbal.gimbal_disable();
 
         if (!remote_valid || !imu_valid) {
-            yaw_td_ready = false;
+            integrating = false;
         } else {
-            if (!yaw_td_ready || (run && !yaw.enabled)) {
-                yaw_td.clear(imu.yaw);
-                yaw_td_ready = true;
+            const bool manual = run && remote.s_r == 0;
+            if (!run || !yaw.enabled || (manual && !integrating)) {
+                raw_target = imu.yaw;
             }
-            const float raw_target = static_cast<float>(remote.rc_r[0]) / 800.0f * 0.8f * std::numbers::pi_v<float>;
-            const auto [target, dot_target] = yaw_td.update_limit(raw_target);
+            if (run && remote.s_r != 0) {
+                raw_target = remote.s_r * std::numbers::pi_v<float> / 2.0f;
+            } else if (manual && integrating && std::abs(remote.rc_r[0]) > TEST_RC_DEADBAND) {
+                const float rate = remote.rc_r[0] / 660.0f * YAW_RC_RATE;
+                raw_target = std::remainder(raw_target + rate / Gimbal::ctrl_freq, 2.0f * std::numbers::pi_v<float>);
+            }
+            integrating = manual;
             if (run) {
                 gimbal.gimbal_enable();
-                gimbal.ctrl_clc(imu.pitch, target, dot_target);
+                gimbal.ctrl_clc(imu.pitch, raw_target);
                 gimbal.forward_feed();
                 gimbal.update();
             }
-            if (cnt == 2)
-            {
-                bsp_uart_printf_async(E_UART_1,"%f,%f,%f,%f,%f,%f\r\n",raw_target, target, dot_target, imu.yaw, imu.gyro[2], gimbal.yaw_torque_);
-                cnt = 0;
-            }
+
+            bsp_uart_printf_async(E_UART_1, "%f,%f,0,%f,%f,%f\r\n",
+                                  raw_target, raw_target, imu.yaw, imu.gyro[2], gimbal.yaw_torque_);
         }
         os::task::sleep(1);
     }

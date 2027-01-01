@@ -36,7 +36,7 @@ namespace Gimbal {
 #define TEST_DJI_TIMEOUT_MS (10u)
 
 // 右摇杆水平满杆时的目标角速度（rad/s）。
-#define YAW_RC_RATE (7.5f)
+#define YAW_RC_RATE (15.0f)
 //硬件设置
 #define YAW_CAN_PORT E_CAN_3
 #define PIT_CAN_PORT E_CAN_1
@@ -49,7 +49,7 @@ namespace Gimbal {
 #define YAW_FRICTION_SLOPE (1.5f)
 #define YAW_VISCOUS (0.002f)  // N·m·s/rad，试调初值，待实测标定。
 // 以原始角差判断 0.01° 死区。宽度 1° 时，0.2° 处的倍率为 1 + 5.2 / (1 + 0.2²) = 6。
-#define YAW_SMC {.C = 16.0f, .K = 35.0f, .error_eps = 0.01f/180.0f*M_PI, .q = 21.0f, .p = 27.0f, \
+#define YAW_SMC {.C = 12.0f, .K = 45.0f, .error_eps = 0.05f/180.0f*M_PI, .q = 21.0f, .p = 27.0f, \
                  .u_max = TEST_YAW_TORQUE_MAX, .J = 0.01395f, .angle = 0.0, .ang_vel = 0.0f, .epsilon = 0.1f, \
                  .wrap_angle = true, .error_gain = 5.2f, .error_width = M_PI / 180.0f}
 // #define YAW_SMC {.C = 35.0f, .K = 130.0f, .error_eps = 0.001f, .q = 21.0f, .p = 27.0f, \
